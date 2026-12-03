@@ -16,6 +16,7 @@ import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
+import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import com.android.tools.smali.dexlib2.iface.reference.StringReference
 
 private const val DOCUMENT_ACTIVITY_TYPE = "Lcom/min/car/activity/DocumentViewActivity;"
@@ -31,6 +32,7 @@ private const val MORPHE_SPOOF_GET_PACKAGE_INFO_REF =
 private const val AES_CIPHER_TRANSFORM = "AES/CBC/PKCS5Padding"
 private const val SHA256_ALGORITHM = "SHA-256"
 private const val PACKAGE_INFO_SIGNATURES_FIELD = "Landroid/content/pm/PackageInfo;->signatures:[Landroid/content/pm/Signature;"
+private const val INTERSTITIAL_AD_TYPE = "Lcom/google/android/gms/ads/interstitial/InterstitialAd;"
 
 private val INSTALLER_METHOD_REFS = setOf(
     "Landroid/content/pm/PackageManager;->getInstallerPackageName(Ljava/lang/String;)Ljava/lang/String;",
@@ -39,10 +41,19 @@ private val INSTALLER_METHOD_REFS = setOf(
     "Landroid/content/pm/InstallSourceInfo;->getOriginatingPackageName()Ljava/lang/String;",
 )
 
+private val INTERSTITIAL_LOAD_PARAMS = listOf(
+    "Landroid/content/Context;",
+    "Ljava/lang/String;",
+    "Lcom/google/android/gms/ads/AdRequest;",
+    "Lcom/google/android/gms/ads/interstitial/InterstitialAdLoadCallback;",
+)
+
+private val INTERSTITIAL_SHOW_PARAMS = listOf("Landroid/app/Activity;")
+
 @Suppress("unused")
 val redirectCachePatch = patch(
     name = "Carmin: All-in-One Patch",
-    description = "Saves readable documents to /sdcard/Download/Carmin without extra permissions, spoofs installer source & Play Store signature, and fixes notch/navbar fullscreen overlap.",
+    description = "Saves readable documents to /sdcard/Download/Carmin without extra permissions, spoofs installer source & Play Store signature, fixes notch/navbar fullscreen overlap, and optionally disables fullscreen ads.",
     default = true,
 ) {
     compatibleWith(COMPATIBILITY_CARMIN)
@@ -79,6 +90,14 @@ val redirectCachePatch = patch(
         required = true,
     )
 
+    val disableFullscreenAdsOption = booleanOption(
+        key = "disableFullscreenAds",
+        default = false,
+        title = "Disable fullscreen ads (optional)",
+        description = "Skips full-screen interstitial ads while leaving banner ads untouched. Disabled by default as some flows check ad completion.",
+        required = true,
+    )
+
     execute {
         val spoofedInstaller = installerPackageOption.value
             ?.trim()
@@ -89,11 +108,13 @@ val redirectCachePatch = patch(
 
         val fixDisplayInsets = fixDisplayInsetsOption.value ?: true
         val spoofSignature = spoofSignatureOption.value ?: true
+        val disableFullscreenAds = disableFullscreenAdsOption.value ?: false
 
         val cacheClasses = mutableListOf<ClassDef>()
         val installerClasses = mutableListOf<ClassDef>()
         val windowSetupClasses = mutableListOf<ClassDef>()
         val signatureClasses = mutableListOf<ClassDef>()
+        val interstitialClasses = mutableListOf<ClassDef>()
         var foundCryptoSignatureClass = false
         var cryptoUsesExistingSpoof = false
 
@@ -111,6 +132,7 @@ val redirectCachePatch = patch(
             var hasInstallerCall = false
             var hasWindowSetup = false
             var hasGetPackageInfoCall = false
+            var hasInterstitialCall = false
 
             for (method in classDef.methods) {
                 val instructions = method.implementation?.instructions ?: continue
@@ -156,6 +178,11 @@ val redirectCachePatch = patch(
                             methodHasSetFlags = true
                         }
                     }
+                    if (disableFullscreenAds && !isGmsInternal && ref is MethodReference &&
+                        isInterstitialAdLoadOrShow(ref)
+                    ) {
+                        hasInterstitialCall = true
+                    }
                 }
 
                 if (methodHasFullscreenPref && methodHasSetFlags) {
@@ -173,6 +200,7 @@ val redirectCachePatch = patch(
             if (hasInstallerCall) installerClasses += classDef
             if (hasWindowSetup) windowSetupClasses += classDef
             if (hasGetPackageInfoCall) signatureClasses += classDef
+            if (hasInterstitialCall) interstitialClasses += classDef
         }
 
         val activityClassDef = cacheClasses.firstOrNull { it.type == DOCUMENT_ACTIVITY_TYPE }
@@ -185,6 +213,7 @@ val redirectCachePatch = patch(
         var spoofedInstallerCount = 0
         var windowHookCount = 0
         var spoofedSignatureCount = 0
+        var removedInterstitialCount = 0
 
         // 1. Redirect document cache and hook readable MediaStore export.
         cacheClasses.forEach { classDef ->
@@ -375,6 +404,28 @@ val redirectCachePatch = patch(
             }
         }
 
+        // 5. Optionally disable fullscreen interstitial ads (load & show).
+        if (disableFullscreenAds) {
+            interstitialClasses.forEach { classDef ->
+                val mutableClass = mutableClassDefBy(classDef)
+                mutableClass.methods.forEach { method ->
+                    val instructions = method.instructionsOrNull ?: return@forEach
+                    val indices = instructions.mapIndexedNotNull { index, instruction ->
+                        val ref = (instruction as? ReferenceInstruction)?.reference as? MethodReference
+                        if (ref != null && isInterstitialAdLoadOrShow(ref)) index else null
+                    }
+                    indices.asReversed().forEach { index ->
+                        method.replaceInstruction(index, "nop")
+                        removedInterstitialCount++
+                    }
+                }
+            }
+
+            if (removedInterstitialCount == 0) {
+                throw PatchException("Could not find any InterstitialAd load/show calls to disable")
+            }
+        }
+
         if (replacedCacheCount == 0) {
             throw PatchException("No getCacheDir() calls were replaced in DocumentViewActivity or its AsyncTasks")
         }
@@ -386,6 +437,11 @@ val redirectCachePatch = patch(
         }
     }
 }
+
+private fun isInterstitialAdLoadOrShow(ref: MethodReference): Boolean =
+    ref.definingClass == INTERSTITIAL_AD_TYPE &&
+        ref.returnType == "V" &&
+        (ref.parameterTypes == INTERSTITIAL_LOAD_PARAMS || ref.parameterTypes == INTERSTITIAL_SHOW_PARAMS)
 
 private data class DocumentDtoFields(
     val dtoType: String,
