@@ -19,9 +19,11 @@ Haz clic en el botón de abajo o agrega manualmente la URL del repositorio en Mo
 ## 🩹 Lista de parches
 
 <!-- PATCHES_START -->
+> **[v1.0.0](https://github.com/viktormax3/Mincarpatch/releases/tag/v1.0.0)**&nbsp;&nbsp;&middot;&nbsp;&nbsp;`main`&nbsp;&nbsp;&middot;&nbsp;&nbsp;**1 patch** across **1 app**&nbsp;&nbsp;&middot;&nbsp;&nbsp;[Full details](PATCHES.md)
 
-#### La lista de parches se actualizará automáticamente tras el primer release.
-
+| # | App | Patches | Version | Package |
+|---|---|---|---|---|
+| 1 | [**Carmin**](PATCHES.md#carmin-commincar) | 1 | `4.3.0` | [`com.min.car`](https://play.google.com/store/apps/details?id=com.min.car) |
 <!-- PATCHES_END -->
 
 ### 🛠️ Compilar localmente
