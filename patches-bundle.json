@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-03T20:14:01",
-  "description": "## [1.4.0](https://github.com/viktormax3/Mincarpatch/compare/v1.3.2...v1.4.0) (2026-12-03)\n\n### ✨ New Features\n\n* spoof Play Store signature for backend AES key derivation ([7e51a7d](https://github.com/viktormax3/Mincarpatch/commit/7e51a7dcefc13e9e305ff57d27c89f496d970fe2))",
-  "download_url": "https://github.com/viktormax3/Mincarpatch/releases/download/v1.4.0/patches-1.4.0.mpp",
+  "created_at": "2026-12-03T20:29:15",
+  "description": "## [1.5.0](https://github.com/viktormax3/Mincarpatch/compare/v1.4.0...v1.5.0) (2026-12-03)\n\n### ✨ New Features\n\n* restore optional fullscreen ad blocking disabled by default ([388803c](https://github.com/viktormax3/Mincarpatch/commit/388803c6e511d0d15db9a5000aeac08d804c8d46))",
+  "download_url": "https://github.com/viktormax3/Mincarpatch/releases/download/v1.5.0/patches-1.5.0.mpp",
   "signature_download_url": "",
-  "version": "1.4.0"
+  "version": "1.5.0"
 }
