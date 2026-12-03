@@ -1,3 +1,9 @@
+## [1.2.0](https://github.com/viktormax3/Mincarpatch/compare/v1.1.0...v1.2.0) (2026-12-03)
+
+### ✨ New Features
+
+* unify Play Store installer spoof into Carmin patch ([b36c2b9](https://github.com/viktormax3/Mincarpatch/commit/b36c2b9a952729adcdf7a3942d74d0441eb17687))
+
 ## [1.1.0](https://github.com/viktormax3/Mincarpatch/compare/v1.0.1...v1.1.0) (2026-12-03)
 
 ### ✨ New Features

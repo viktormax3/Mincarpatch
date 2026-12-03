@@ -1,10 +1,10 @@
 {
   "NOTE": "Do NOT manually edit this file. This file is automatically updated when semantic release (release.yml) runs. Manually editing this file can break your releases and break third party tools that use this file.",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "patches": [
     {
-      "name": "Redirect document cache to Download/Carmin",
-      "description": "Stores documents in external app files and automatically saves readable copies of PDF, SVG and images to /sdcard/Download/Carmin without extra permissions.",
+      "name": "Carmin: Download cache & installer spoof",
+      "description": "Saves readable copies of PDF, SVG and images to /sdcard/Download/Carmin without extra permissions, and spoofs the installer source for devices without Play Store.",
       "default": true,
       "category": null,
       "compatiblePackages": [
@@ -34,7 +34,22 @@
           ]
         }
       ],
-      "options": []
+      "options": [
+        {
+          "key": "installerPackage",
+          "title": "Installer package name",
+          "description": "Package name returned to the app when querying who installed it.",
+          "required": true,
+          "type": "java.lang.String (Kotlin reflection is not available)",
+          "default": "com.android.vending",
+          "values": {
+            "Google Play Store": "com.android.vending",
+            "Huawei AppGallery": "com.huawei.appmarket",
+            "Samsung Galaxy Store": "com.sec.android.app.samsungapps",
+            "Xiaomi GetApps": "com.xiaomi.mipicks"
+          }
+        }
+      ]
     }
   ]
 }
