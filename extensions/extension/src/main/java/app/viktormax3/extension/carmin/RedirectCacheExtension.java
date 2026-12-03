@@ -1,15 +1,20 @@
 package app.viktormax3.extension.carmin;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ProviderInfo;
 import android.content.pm.Signature;
 import android.content.res.Configuration;
 import android.database.Cursor;
+import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
@@ -18,6 +23,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
 import android.util.Base64;
+import android.util.TypedValue;
 import android.view.DisplayCutout;
 import android.view.View;
 import android.view.ViewGroup;
@@ -25,24 +31,41 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.GZIPInputStream;
 
 @SuppressWarnings("unused")
 public final class RedirectCacheExtension {
 
     private static final String TARGET_SUBFOLDER = "Carmin";
     private static final String PREFS_NAME = "carmin_patch_exports";
+    private static final String SETTINGS_PREFS_NAME = "carmin_patch_settings";
+    private static final String PREF_HIDE_BANNER_ADS = "hide_banner_ads";
+    private static final String PREF_DISABLE_FULLSCREEN_ADS = "disable_fullscreen_ads";
+    private static final String PREF_SKIP_CONSENT_DIALOG = "skip_consent_dialog";
+    private static final String PREF_ENABLE_LONG_PRESS_MENU = "enable_long_press_menu";
+    private static final String SETTINGS_ACTIVITY_CLASS = "com.min.car.activity.SettingsActivity";
+    private static final String SETTINGS_ENTRY_TAG = "carmin_patch_settings_entry";
+    private static final String SHARED_SUBFOLDER = "shared_docs";
     private static final String CARMIN_PACKAGE_NAME = "com.min.car";
     private static final String CARMIN_PLAY_SIGNATURE_B64 =
         "MIIFhzCCA2+gAwIBAgIVAL7SDUaNvNi/ARUvgq5wztWvahFzMA0GCSqGSIb3DQEBCwUAMHQxCzAJBgNV"
@@ -75,8 +98,550 @@ public final class RedirectCacheExtension {
     private static final ExecutorService EXPORT_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final ConcurrentHashMap<String, String> DOCUMENT_NAMES = new ConcurrentHashMap<>();
     private static volatile Signature spoofedSignature;
+    private static volatile Context cachedAppContext;
+    private static volatile Method cachedBannerLoadMethod;
+    private static volatile Method cachedInterstitialLoadMethod;
+    private static volatile Method cachedInterstitialShowMethod;
+    private static volatile Method cachedConsentRequestMethod;
+    private static volatile Method cachedFileProviderGetUriMethod;
+
+    public static String DOC_FIELD_SPEC = "__DOC_FIELD_SPEC__";
+    public static String DEFAULT_FEATURE_FLAGS = "__DEFAULT_FLAGS__";
 
     private RedirectCacheExtension() {
+    }
+
+    private static void rememberContext(Context context) {
+        if (context != null && cachedAppContext == null) {
+            cachedAppContext = context.getApplicationContext();
+        }
+    }
+
+    private static boolean getFeatureFlag(Context context, String key, int defaultIndex) {
+        rememberContext(context);
+        Context ctx = context != null ? context : cachedAppContext;
+        boolean fallback = parseDefaultFlag(defaultIndex);
+        if (ctx == null) {
+            return fallback;
+        }
+        SharedPreferences prefs = ctx.getSharedPreferences(SETTINGS_PREFS_NAME, Context.MODE_PRIVATE);
+        return prefs.getBoolean(key, fallback);
+    }
+
+    private static boolean parseDefaultFlag(int index) {
+        String spec = DEFAULT_FEATURE_FLAGS;
+        if (spec == null || spec.startsWith("__")) {
+            return true;
+        }
+        String[] parts = spec.split("\\|");
+        if (index >= 0 && index < parts.length) {
+            return "1".equals(parts[index]);
+        }
+        return true;
+    }
+
+    private static boolean isSpanishLocale() {
+        return "es".equalsIgnoreCase(Locale.getDefault().getLanguage());
+    }
+
+    public static void loadBannerAd(View adView, Object adRequest) {
+        if (adView == null) {
+            return;
+        }
+        if (getFeatureFlag(adView.getContext(), PREF_HIDE_BANNER_ADS, 0)) {
+            adView.setVisibility(View.GONE);
+            if (adView.getParent() instanceof View) {
+                ((View) adView.getParent()).setVisibility(View.GONE);
+            }
+            return;
+        }
+        if (adRequest == null) {
+            return;
+        }
+        try {
+            Method method = cachedBannerLoadMethod;
+            if (method == null) {
+                for (Method candidate : adView.getClass().getMethods()) {
+                    Class<?>[] params = candidate.getParameterTypes();
+                    if (candidate.getReturnType() == void.class
+                        && params.length == 1
+                        && params[0].getName().equals("com.google.android.gms.ads.AdRequest")) {
+                        method = candidate;
+                        cachedBannerLoadMethod = candidate;
+                        break;
+                    }
+                }
+            }
+            if (method != null) {
+                method.invoke(adView, adRequest);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void loadInterstitialAd(
+        Context context,
+        String adUnitId,
+        Object adRequest,
+        Object loadCallback
+    ) {
+        if (getFeatureFlag(context, PREF_DISABLE_FULLSCREEN_ADS, 1)) {
+            return;
+        }
+        if (context == null || adRequest == null || loadCallback == null) {
+            return;
+        }
+        try {
+            Method method = cachedInterstitialLoadMethod;
+            if (method == null) {
+                Class<?> adClass = Class.forName("com.google.android.gms.ads.interstitial.InterstitialAd");
+                for (Method candidate : adClass.getMethods()) {
+                    Class<?>[] params = candidate.getParameterTypes();
+                    if (candidate.getReturnType() == void.class
+                        && params.length == 4
+                        && params[0] == Context.class
+                        && params[1] == String.class
+                        && params[2].getName().endsWith("AdRequest")
+                        && params[3].getName().endsWith("InterstitialAdLoadCallback")) {
+                        method = candidate;
+                        cachedInterstitialLoadMethod = candidate;
+                        break;
+                    }
+                }
+            }
+            if (method != null) {
+                method.invoke(null, context, adUnitId, adRequest, loadCallback);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void showInterstitialAd(Object interstitialAd, Activity activity) {
+        if (interstitialAd == null || activity == null) {
+            return;
+        }
+        if (getFeatureFlag(activity, PREF_DISABLE_FULLSCREEN_ADS, 1)) {
+            return;
+        }
+        try {
+            Method method = cachedInterstitialShowMethod;
+            if (method == null) {
+                for (Method candidate : interstitialAd.getClass().getMethods()) {
+                    Class<?>[] params = candidate.getParameterTypes();
+                    if (candidate.getReturnType() == void.class
+                        && params.length == 1
+                        && params[0] == Activity.class) {
+                        method = candidate;
+                        cachedInterstitialShowMethod = candidate;
+                        break;
+                    }
+                }
+            }
+            if (method != null) {
+                method.invoke(interstitialAd, activity);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void requestConsentInfoUpdate(
+        Object consentInfo,
+        Activity activity,
+        Object params,
+        Object successListener,
+        Object failureListener
+    ) {
+        if (consentInfo == null || activity == null) {
+            return;
+        }
+        if (getFeatureFlag(activity, PREF_SKIP_CONSENT_DIALOG, 2)) {
+            return;
+        }
+        try {
+            Method method = cachedConsentRequestMethod;
+            if (method == null) {
+                for (Method candidate : consentInfo.getClass().getMethods()) {
+                    Class<?>[] paramTypes = candidate.getParameterTypes();
+                    if (candidate.getReturnType() == void.class
+                        && paramTypes.length == 4
+                        && Activity.class.isAssignableFrom(paramTypes[0])
+                        && paramTypes[1].getName().endsWith("ConsentRequestParameters")) {
+                        method = candidate;
+                        cachedConsentRequestMethod = candidate;
+                        break;
+                    }
+                }
+            }
+            if (method != null) {
+                method.invoke(consentInfo, activity, params, successListener, failureListener);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void bindDocumentRow(
+        View rowView,
+        View.OnClickListener clickListener,
+        Object documentDto
+    ) {
+        if (rowView == null) {
+            return;
+        }
+        if (clickListener != null) {
+            rowView.setOnClickListener(clickListener);
+        }
+        Context context = rowView.getContext();
+        rememberContext(context);
+        if (documentDto == null) {
+            rowView.setOnLongClickListener(null);
+            return;
+        }
+        rowView.setOnLongClickListener(v -> {
+            if (!getFeatureFlag(v.getContext(), PREF_ENABLE_LONG_PRESS_MENU, 3)) {
+                return false;
+            }
+            showDocumentQuickMenu(v.getContext(), documentDto);
+            return true;
+        });
+    }
+
+    private static void showDocumentQuickMenu(Context viewContext, Object documentDto) {
+        String[] doc = extractDocumentFields(documentDto);
+        if (doc == null) {
+            return;
+        }
+        String docId = doc[0];
+        String docName = doc[1];
+        String docExt = doc[2];
+        String docUrl = doc[3];
+
+        String displayTitle = !docName.isEmpty() ? unescapeHtmlEntities(docName).trim() : docId;
+        boolean isVideo = "video".equalsIgnoreCase(docExt);
+        boolean es = isSpanishLocale();
+
+        Context uiContext = resolveUiContext(viewContext);
+        String[] items = es
+            ? new String[] { "Compartir", "Abrir con..." }
+            : new String[] { "Share", "Open with..." };
+
+        new AlertDialog.Builder(uiContext)
+            .setTitle(displayTitle)
+            .setItems(items, (dialog, which) -> {
+                boolean openExternal = (which == 1);
+                if (isVideo) {
+                    handleVideoAction(uiContext, displayTitle, docUrl, openExternal);
+                } else {
+                    handleFileAction(uiContext, docId, displayTitle, docExt, docUrl, openExternal);
+                }
+            })
+            .show();
+    }
+
+    private static Context resolveUiContext(Context context) {
+        Context current = context;
+        while (current instanceof ContextWrapper) {
+            if (current instanceof Activity) {
+                return current;
+            }
+            current = ((ContextWrapper) current).getBaseContext();
+        }
+        return context;
+    }
+
+    private static String[] extractDocumentFields(Object documentDto) {
+        String spec = DOC_FIELD_SPEC;
+        if (spec == null || spec.startsWith("__")) {
+            return null;
+        }
+        String[] names = spec.split("\\|");
+        if (names.length < 4) {
+            return null;
+        }
+        try {
+            Class<?> cls = documentDto.getClass();
+            String id = readStringField(cls, documentDto, names[0]);
+            String name = readStringField(cls, documentDto, names[1]);
+            String ext = readStringField(cls, documentDto, names[2]);
+            String url = readStringField(cls, documentDto, names[3]);
+            if (id.isEmpty() && url.isEmpty()) {
+                return null;
+            }
+            return new String[] { id, name, ext, url };
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String readStringField(Class<?> cls, Object instance, String fieldName)
+        throws Exception {
+        Field field = cls.getDeclaredField(fieldName);
+        field.setAccessible(true);
+        Object val = field.get(instance);
+        return val instanceof String ? (String) val : "";
+    }
+
+    private static void handleVideoAction(
+        Context context,
+        String title,
+        String rawUrlOrId,
+        boolean openExternal
+    ) {
+        if (rawUrlOrId == null || rawUrlOrId.trim().isEmpty()) {
+            return;
+        }
+        String trimmed = rawUrlOrId.trim();
+        String videoUrl = (trimmed.startsWith("http://") || trimmed.startsWith("https://"))
+            ? trimmed
+            : "https://www.youtube.com/watch?v=" + trimmed;
+
+        boolean es = isSpanishLocale();
+        try {
+            if (openExternal) {
+                Intent viewIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(videoUrl));
+                viewIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(
+                    Intent.createChooser(viewIntent, es ? "Abrir video con..." : "Open video with...")
+                );
+            } else {
+                Intent shareIntent = new Intent(Intent.ACTION_SEND);
+                shareIntent.setType("text/plain");
+                shareIntent.putExtra(Intent.EXTRA_SUBJECT, title);
+                shareIntent.putExtra(Intent.EXTRA_TEXT, title + "\n" + videoUrl);
+                shareIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(
+                    Intent.createChooser(shareIntent, es ? "Compartir video" : "Share video")
+                );
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void handleFileAction(
+        Context context,
+        String docId,
+        String docName,
+        String docExt,
+        String docUrl,
+        boolean openExternal
+    ) {
+        if (docId.isEmpty() || docExt.isEmpty()) {
+            return;
+        }
+        registerDocumentName(docId, docName);
+
+        File cacheDir = getCustomCacheDir(context);
+        File cachedFile = new File(cacheDir, docId + "." + docExt);
+        boolean alreadyCached = cachedFile.exists() && cachedFile.isFile() && cachedFile.length() > 0L;
+        boolean es = isSpanishLocale();
+        Handler mainHandler = new Handler(Looper.getMainLooper());
+
+        if (!alreadyCached) {
+            if (docUrl == null || docUrl.trim().isEmpty()) {
+                Toast.makeText(
+                    context,
+                    es ? "No hay enlace de descarga disponible" : "Download URL unavailable",
+                    Toast.LENGTH_SHORT
+                ).show();
+                return;
+            }
+            Toast.makeText(
+                context,
+                es ? "Descargando archivo..." : "Downloading file...",
+                Toast.LENGTH_SHORT
+            ).show();
+        }
+
+        final Context appContext = context.getApplicationContext();
+        EXPORT_EXECUTOR.execute(() -> {
+            try {
+                if (!cachedFile.exists() || cachedFile.length() <= 0L) {
+                    downloadToFile(docUrl, cachedFile);
+                }
+                if (!cachedFile.exists() || cachedFile.length() <= 0L) {
+                    mainHandler.post(() -> Toast.makeText(
+                        context,
+                        es ? "Error al descargar el archivo" : "Failed to download file",
+                        Toast.LENGTH_SHORT
+                    ).show());
+                    return;
+                }
+
+                exportFile(appContext, cachedFile);
+                File shareFile = prepareShareableFile(appContext, cachedFile, docId, docName, docExt);
+                Uri uri = resolveShareUri(appContext, shareFile);
+                String mime = resolveMimeType(shareFile.getName());
+
+                if (uri == null) {
+                    mainHandler.post(() -> Toast.makeText(
+                        context,
+                        es ? "No se pudo preparar el archivo" : "Unable to prepare file",
+                        Toast.LENGTH_SHORT
+                    ).show());
+                    return;
+                }
+
+                mainHandler.post(() -> launchFileIntent(context, uri, mime, shareFile.getName(), openExternal));
+            } catch (Throwable ignored) {
+                mainHandler.post(() -> Toast.makeText(
+                    context,
+                    es ? "Error al preparar el archivo" : "Failed to prepare file",
+                    Toast.LENGTH_SHORT
+                ).show());
+            }
+        });
+    }
+
+    private static void downloadToFile(String urlString, File targetFile) throws Exception {
+        File parent = targetFile.getParentFile();
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs();
+        }
+        File tempFile = new File(parent, targetFile.getName() + ".part");
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(urlString);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(30000);
+            conn.setInstanceFollowRedirects(true);
+            conn.connect();
+            if (conn.getResponseCode() < 200 || conn.getResponseCode() >= 400) {
+                throw new IllegalStateException("HTTP " + conn.getResponseCode());
+            }
+            try (InputStream in = conn.getInputStream(); OutputStream out = new FileOutputStream(tempFile)) {
+                copyStream(in, out);
+            }
+            if (targetFile.exists()) {
+                targetFile.delete();
+            }
+            if (!tempFile.renameTo(targetFile)) {
+                try (InputStream in = new FileInputStream(tempFile); OutputStream out = new FileOutputStream(targetFile)) {
+                    copyStream(in, out);
+                }
+                tempFile.delete();
+            }
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+            if (tempFile.exists()) {
+                tempFile.delete();
+            }
+        }
+    }
+
+    private static File prepareShareableFile(
+        Context context,
+        File sourceFile,
+        String docId,
+        String rawName,
+        String docExt
+    ) throws Exception {
+        File shareDir = new File(getCustomCacheDir(context), SHARED_SUBFOLDER);
+        if (!shareDir.exists()) {
+            shareDir.mkdirs();
+        }
+
+        // Clean older shared copies so app storage never grows unbounded.
+        File[] existing = shareDir.listFiles();
+        if (existing != null && existing.length > 10) {
+            for (File old : existing) {
+                old.delete();
+            }
+        }
+
+        String sanitized = sanitizeFileName(unescapeHtmlEntities(rawName != null ? rawName : ""));
+        String baseName = !sanitized.isEmpty() ? sanitized : docId;
+        boolean isSvgz = "svgz".equalsIgnoreCase(docExt);
+        String outExt = isSvgz ? "svg" : docExt;
+        File shareFile = new File(shareDir, baseName + "." + outExt);
+
+        if (isSvgz) {
+            try (
+                InputStream fis = new FileInputStream(sourceFile);
+                InputStream gzis = new GZIPInputStream(fis);
+                OutputStream out = new FileOutputStream(shareFile)
+            ) {
+                copyStream(gzis, out);
+                return shareFile;
+            } catch (Throwable ignored) {
+                // Fall back to raw copy if the file wasn't actually gzipped.
+            }
+        }
+
+        try (InputStream in = new FileInputStream(sourceFile); OutputStream out = new FileOutputStream(shareFile)) {
+            copyStream(in, out);
+        }
+        return shareFile;
+    }
+
+    private static Uri resolveShareUri(Context context, File file) {
+        try {
+            Method getUri = cachedFileProviderGetUriMethod;
+            if (getUri == null) {
+                Class<?> fpClass = Class.forName("androidx.core.content.FileProvider");
+                getUri = fpClass.getMethod("getUriForFile", Context.class, String.class, File.class);
+                cachedFileProviderGetUriMethod = getUri;
+            }
+            String authority = resolveFileProviderAuthority(context);
+            return (Uri) getUri.invoke(null, context, authority, file);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String resolveFileProviderAuthority(Context context) {
+        try {
+            PackageInfo info = context.getPackageManager().getPackageInfo(
+                context.getPackageName(),
+                PackageManager.GET_PROVIDERS
+            );
+            if (info != null && info.providers != null) {
+                for (ProviderInfo provider : info.providers) {
+                    if (provider.name != null && provider.name.endsWith("GenericFileProvider")
+                        && provider.authority != null && !provider.authority.isEmpty()) {
+                        return provider.authority;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return context.getPackageName() + ".provider";
+    }
+
+    private static void launchFileIntent(
+        Context context,
+        Uri uri,
+        String mimeType,
+        String title,
+        boolean openExternal
+    ) {
+        boolean es = isSpanishLocale();
+        try {
+            Intent intent;
+            String chooserTitle;
+            if (openExternal) {
+                intent = new Intent(Intent.ACTION_VIEW);
+                intent.setDataAndType(uri, mimeType);
+                chooserTitle = es ? "Abrir con..." : "Open with...";
+            } else {
+                intent = new Intent(Intent.ACTION_SEND);
+                intent.setType(mimeType);
+                intent.putExtra(Intent.EXTRA_STREAM, uri);
+                intent.putExtra(Intent.EXTRA_SUBJECT, title);
+                chooserTitle = es ? "Compartir archivo" : "Share file";
+            }
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            Intent chooser = Intent.createChooser(intent, chooserTitle);
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(chooser);
+        } catch (Throwable ignored) {
+            Toast.makeText(
+                context,
+                es ? "No hay ninguna app compatible instalada" : "No compatible app installed",
+                Toast.LENGTH_SHORT
+            ).show();
+        }
     }
 
     /**
@@ -120,11 +685,15 @@ public final class RedirectCacheExtension {
         if (activity == null) {
             return;
         }
+        rememberContext(activity);
         // Post onto the main Looper so requestWindowFeature() and setContentView() in onCreate()
         // complete first before touching DecorView or AppCompat's root container.
         new Handler(Looper.getMainLooper()).post(() -> {
             if (activity.isFinishing() || activity.isDestroyed()) {
                 return;
+            }
+            if (SETTINGS_ACTIVITY_CLASS.equals(activity.getClass().getName())) {
+                attachPatchSettingsEntry(activity);
             }
             Window window = activity.getWindow();
             if (window == null) {
@@ -135,6 +704,158 @@ public final class RedirectCacheExtension {
                 .getBoolean("fullscreen-mode", false);
             applyWindowInsetsFix(activity, window, window.getDecorView(), isFullscreen);
         });
+    }
+
+    private static void attachPatchSettingsEntry(Activity activity) {
+        try {
+            View content = activity.findViewById(android.R.id.content);
+            if (content == null || content.findViewWithTag(SETTINGS_ENTRY_TAG) != null) {
+                return;
+            }
+            LinearLayout container = findSettingsLinearLayout(content);
+            if (container == null) {
+                return;
+            }
+
+            boolean es = isSpanishLocale();
+            int textColor = findPrimaryTextColor(container, activity);
+            int dp16 = Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, 16f, activity.getResources().getDisplayMetrics()
+            ));
+            int dp12 = Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, 12f, activity.getResources().getDisplayMetrics()
+            ));
+            int dp1 = Math.max(1, Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, 1f, activity.getResources().getDisplayMetrics()
+            )));
+
+            View divider = new View(activity);
+            divider.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp1
+            ));
+            divider.setBackgroundColor(Color.argb(40, Color.red(textColor), Color.green(textColor), Color.blue(textColor)));
+            container.addView(divider);
+
+            LinearLayout row = new LinearLayout(activity);
+            row.setTag(SETTINGS_ENTRY_TAG);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(dp16, dp12, dp16, dp12);
+            row.setClickable(true);
+            row.setFocusable(true);
+            TypedValue ripple = new TypedValue();
+            if (activity.getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple, true)) {
+                row.setBackgroundResource(ripple.resourceId);
+            }
+
+            TextView titleView = new TextView(activity);
+            titleView.setText(es ? "Opciones del parche (Carmin)" : "Patch settings (Carmin)");
+            titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+            titleView.setTextColor(textColor);
+
+            TextView subtitleView = new TextView(activity);
+            subtitleView.setText(es
+                ? "Anuncios, consentimiento y menú al mantener pulsado"
+                : "Ads, consent dialog, and document long-press menu");
+            subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            subtitleView.setTextColor(Color.argb(
+                170, Color.red(textColor), Color.green(textColor), Color.blue(textColor)
+            ));
+
+            row.addView(titleView);
+            row.addView(subtitleView);
+            row.setOnClickListener(v -> showPatchSettingsDialog(activity));
+            container.addView(row);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static LinearLayout findSettingsLinearLayout(View root) {
+        if (root == null) {
+            return null;
+        }
+        String className = root.getClass().getName();
+        if ((root instanceof ScrollView || className.contains("ScrollView")) && root instanceof ViewGroup) {
+            ViewGroup sv = (ViewGroup) root;
+            if (sv.getChildCount() > 0 && sv.getChildAt(0) instanceof LinearLayout) {
+                return (LinearLayout) sv.getChildAt(0);
+            }
+        }
+        if (root instanceof LinearLayout) {
+            LinearLayout ll = (LinearLayout) root;
+            if (ll.getOrientation() == LinearLayout.VERTICAL && ll.getChildCount() >= 3) {
+                return ll;
+            }
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) root;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                LinearLayout found = findSettingsLinearLayout(vg.getChildAt(i));
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static int findPrimaryTextColor(ViewGroup container, Activity activity) {
+        for (int i = 0; i < container.getChildCount(); i++) {
+            View child = container.getChildAt(i);
+            if (child instanceof TextView) {
+                return ((TextView) child).getCurrentTextColor();
+            }
+            if (child instanceof ViewGroup) {
+                int nested = findPrimaryTextColor((ViewGroup) child, activity);
+                if (nested != 0) {
+                    return nested;
+                }
+            }
+        }
+        boolean isNight = (activity.getResources().getConfiguration().uiMode
+            & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        return isNight ? Color.WHITE : Color.BLACK;
+    }
+
+    private static void showPatchSettingsDialog(Activity activity) {
+        boolean es = isSpanishLocale();
+        String[] keys = new String[] {
+            PREF_HIDE_BANNER_ADS,
+            PREF_DISABLE_FULLSCREEN_ADS,
+            PREF_SKIP_CONSENT_DIALOG,
+            PREF_ENABLE_LONG_PRESS_MENU,
+        };
+        CharSequence[] labels = es
+            ? new CharSequence[] {
+                "Ocultar banners",
+                "Ocultar anuncios pantalla completa",
+                "Omitir diálogo de consentimiento",
+                "Menú rápido al mantener pulsado un archivo",
+            }
+            : new CharSequence[] {
+                "Hide banner ads",
+                "Disable fullscreen ads",
+                "Skip consent dialog",
+                "Quick share/open menu on file long-press",
+            };
+
+        boolean[] checked = new boolean[keys.length];
+        for (int i = 0; i < keys.length; i++) {
+            checked[i] = getFeatureFlag(activity, keys[i], i);
+        }
+
+        SharedPreferences prefs = activity.getSharedPreferences(SETTINGS_PREFS_NAME, Context.MODE_PRIVATE);
+        new AlertDialog.Builder(activity)
+            .setTitle(es ? "Opciones del parche" : "Patch settings")
+            .setMultiChoiceItems(labels, checked, (dialog, which, isChecked) -> {
+                checked[which] = isChecked;
+                prefs.edit().putBoolean(keys[which], isChecked).apply();
+            })
+            .setPositiveButton("OK", (dialog, which) -> Toast.makeText(
+                activity,
+                es ? "Guardado (se aplica al recargar)" : "Saved (applies on reload)",
+                Toast.LENGTH_SHORT
+            ).show())
+            .show();
     }
 
     private static void applyWindowInsetsFix(

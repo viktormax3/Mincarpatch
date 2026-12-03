@@ -9,10 +9,12 @@ import app.morphe.patcher.patch.classDefForEach
 import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.patch
 import app.morphe.patcher.patch.stringOption
+import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patcher.util.registersUsed
 import app.viktormax3.patches.shared.Constants.COMPATIBILITY_CARMIN
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.ClassDef
+import com.android.tools.smali.dexlib2.iface.instruction.Instruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
@@ -33,6 +35,15 @@ private const val AES_CIPHER_TRANSFORM = "AES/CBC/PKCS5Padding"
 private const val SHA256_ALGORITHM = "SHA-256"
 private const val PACKAGE_INFO_SIGNATURES_FIELD = "Landroid/content/pm/PackageInfo;->signatures:[Landroid/content/pm/Signature;"
 private const val INTERSTITIAL_AD_TYPE = "Lcom/google/android/gms/ads/interstitial/InterstitialAd;"
+private const val BASE_AD_VIEW_TYPE = "Lcom/google/android/gms/ads/BaseAdView;"
+private const val AD_REQUEST_TYPE = "Lcom/google/android/gms/ads/AdRequest;"
+private const val UMP_CONSENT_INFO_TYPE = "Lcom/google/android/gms/internal/consent_sdk/zzj;"
+private const val CONSENT_REQUEST_PARAMS_TYPE = "Lcom/google/android/ump/ConsentRequestParameters;"
+private const val RECYCLER_ADAPTER_TYPE = "Landroidx/recyclerview/widget/RecyclerView\$Adapter;"
+private const val VIEW_SET_ON_CLICK_REF = "Landroid/view/View;->setOnClickListener(Landroid/view/View\$OnClickListener;)V"
+private const val URL_INIT_REF = "Ljava/net/URL;-><init>(Ljava/lang/String;)V"
+private const val DOC_SPEC_SENTINEL = "__DOC_FIELD_SPEC__"
+private const val DEFAULT_FLAGS_SENTINEL = "__DEFAULT_FLAGS__"
 
 private val INSTALLER_METHOD_REFS = setOf(
     "Landroid/content/pm/PackageManager;->getInstallerPackageName(Ljava/lang/String;)Ljava/lang/String;",
@@ -44,7 +55,7 @@ private val INSTALLER_METHOD_REFS = setOf(
 private val INTERSTITIAL_LOAD_PARAMS = listOf(
     "Landroid/content/Context;",
     "Ljava/lang/String;",
-    "Lcom/google/android/gms/ads/AdRequest;",
+    AD_REQUEST_TYPE,
     "Lcom/google/android/gms/ads/interstitial/InterstitialAdLoadCallback;",
 )
 
@@ -53,7 +64,7 @@ private val INTERSTITIAL_SHOW_PARAMS = listOf("Landroid/app/Activity;")
 @Suppress("unused")
 val redirectCachePatch = patch(
     name = "Carmin: All-in-One Patch",
-    description = "Saves readable documents to /sdcard/Download/Carmin without extra permissions, spoofs installer source & Play Store signature, fixes notch/navbar fullscreen overlap, and optionally disables fullscreen ads.",
+    description = "Saves readable documents to /sdcard/Download/Carmin, adds long-press Share/Open menu, spoofs installer & Play Store signature, fixes notch/navbar overlap, and adds hot-configurable ad & consent toggles.",
     default = true,
 ) {
     compatibleWith(COMPATIBILITY_CARMIN)
@@ -92,9 +103,33 @@ val redirectCachePatch = patch(
 
     val disableFullscreenAdsOption = booleanOption(
         key = "disableFullscreenAds",
-        default = false,
-        title = "Disable fullscreen ads (optional)",
-        description = "Skips full-screen interstitial ads while leaving banner ads untouched. Disabled by default as some flows check ad completion.",
+        default = true,
+        title = "Disable fullscreen ads",
+        description = "Default state for skipping full-screen interstitial ads (also toggleable live in app Settings).",
+        required = true,
+    )
+
+    val hideBannerAdsOption = booleanOption(
+        key = "hideBannerAds",
+        default = true,
+        title = "Hide banner ads",
+        description = "Default state for hiding banner ads and collapsing their container (also toggleable live in app Settings).",
+        required = true,
+    )
+
+    val skipConsentDialogOption = booleanOption(
+        key = "skipConsentDialog",
+        default = true,
+        title = "Skip ad consent dialog",
+        description = "Default state for skipping the Google UMP privacy/consent popup (also toggleable live in app Settings).",
+        required = true,
+    )
+
+    val enableLongPressMenuOption = booleanOption(
+        key = "enableLongPressMenu",
+        default = true,
+        title = "Long-press Share / Open menu",
+        description = "Default state for showing a Share / Open with... quick menu when long-pressing items in the document list (also toggleable live in app Settings).",
         required = true,
     )
 
@@ -108,31 +143,46 @@ val redirectCachePatch = patch(
 
         val fixDisplayInsets = fixDisplayInsetsOption.value ?: true
         val spoofSignature = spoofSignatureOption.value ?: true
-        val disableFullscreenAds = disableFullscreenAdsOption.value ?: false
+        val disableFullscreenAds = disableFullscreenAdsOption.value ?: true
+        val hideBannerAds = hideBannerAdsOption.value ?: true
+        val skipConsentDialog = skipConsentDialogOption.value ?: true
+        val enableLongPressMenu = enableLongPressMenuOption.value ?: true
 
         val cacheClasses = mutableListOf<ClassDef>()
         val installerClasses = mutableListOf<ClassDef>()
         val windowSetupClasses = mutableListOf<ClassDef>()
         val signatureClasses = mutableListOf<ClassDef>()
         val interstitialClasses = mutableListOf<ClassDef>()
+        val bannerClasses = mutableListOf<ClassDef>()
+        val consentClasses = mutableListOf<ClassDef>()
+        val adapterCandidates = mutableListOf<ClassDef>()
+        var extensionClassDef: ClassDef? = null
         var foundCryptoSignatureClass = false
         var cryptoUsesExistingSpoof = false
 
         // Single read-only scan across all classes so only modified classes become mutable.
         classDefForEach { classDef ->
+            if (classDef.type == EXTENSION_CLASS) {
+                extensionClassDef = classDef
+                return@classDefForEach
+            }
+
             val isDocumentClass = classDef.type == DOCUMENT_ACTIVITY_TYPE || (
                 classDef.superclass == "Landroid/os/AsyncTask;" &&
                     classDef.fields.any { it.type == DOCUMENT_ACTIVITY_TYPE }
                 )
             val isGmsInternal = classDef.type.startsWith("Lcom/google/android/gms/")
-            val isExtensionHelper = classDef.type == EXTENSION_CLASS ||
-                classDef.type.startsWith("Lapp/morphe/extension/signature/")
+            val isMorpheSpoofHelper = classDef.type.startsWith("Lapp/morphe/extension/signature/")
+            val isRecyclerAdapter = classDef.superclass == RECYCLER_ADAPTER_TYPE
 
             var hasCacheDirCall = false
             var hasInstallerCall = false
             var hasWindowSetup = false
             var hasGetPackageInfoCall = false
             var hasInterstitialCall = false
+            var hasBannerCall = false
+            var hasConsentCall = false
+            var hasAdapterClickAndCast = false
 
             for (method in classDef.methods) {
                 val instructions = method.implementation?.instructions ?: continue
@@ -142,6 +192,8 @@ val redirectCachePatch = patch(
                 var methodHasSha256 = false
                 var methodHasSignaturesField = false
                 var methodHasExistingSpoof = false
+                var methodHasClickListener = false
+                var methodHasCheckCast = false
 
                 for (instruction in instructions) {
                     if (instruction !is ReferenceInstruction) continue
@@ -154,7 +206,7 @@ val redirectCachePatch = patch(
                     if (refStr in INSTALLER_METHOD_REFS) {
                         hasInstallerCall = true
                     }
-                    if (spoofSignature && !isExtensionHelper) {
+                    if (spoofSignature && !isMorpheSpoofHelper) {
                         if (refStr == GET_PACKAGE_INFO_REF) {
                             hasGetPackageInfoCall = true
                         } else if (refStr == MORPHE_SPOOF_GET_PACKAGE_INFO_REF) {
@@ -178,10 +230,21 @@ val redirectCachePatch = patch(
                             methodHasSetFlags = true
                         }
                     }
-                    if (disableFullscreenAds && !isGmsInternal && ref is MethodReference &&
-                        isInterstitialAdLoadOrShow(ref)
-                    ) {
-                        hasInterstitialCall = true
+                    if (!isGmsInternal && ref is MethodReference) {
+                        if (isInterstitialAdLoadOrShow(ref)) {
+                            hasInterstitialCall = true
+                        } else if (isBannerAdLoad(ref)) {
+                            hasBannerCall = true
+                        } else if (isConsentInfoRequest(ref)) {
+                            hasConsentCall = true
+                        }
+                    }
+                    if (isRecyclerAdapter) {
+                        if (refStr == VIEW_SET_ON_CLICK_REF) {
+                            methodHasClickListener = true
+                        } else if (instruction.opcode == Opcode.CHECK_CAST) {
+                            methodHasCheckCast = true
+                        }
                     }
                 }
 
@@ -194,6 +257,9 @@ val redirectCachePatch = patch(
                         cryptoUsesExistingSpoof = true
                     }
                 }
+                if (methodHasClickListener && methodHasCheckCast) {
+                    hasAdapterClickAndCast = true
+                }
             }
 
             if (hasCacheDirCall) cacheClasses += classDef
@@ -201,19 +267,25 @@ val redirectCachePatch = patch(
             if (hasWindowSetup) windowSetupClasses += classDef
             if (hasGetPackageInfoCall) signatureClasses += classDef
             if (hasInterstitialCall) interstitialClasses += classDef
+            if (hasBannerCall) bannerClasses += classDef
+            if (hasConsentCall) consentClasses += classDef
+            if (hasAdapterClickAndCast) adapterCandidates += classDef
         }
 
         val activityClassDef = cacheClasses.firstOrNull { it.type == DOCUMENT_ACTIVITY_TYPE }
             ?: throw PatchException("Could not find $DOCUMENT_ACTIVITY_TYPE")
 
-        val (dtoType, idFieldRef, nameFieldRef) = resolveDocumentDtoFields(activityClassDef)
+        val docFields = resolveDocumentDtoFields(activityClassDef, cacheClasses)
 
         var replacedCacheCount = 0
         var exportHookCount = 0
         var spoofedInstallerCount = 0
         var windowHookCount = 0
         var spoofedSignatureCount = 0
-        var removedInterstitialCount = 0
+        var hookedInterstitialCount = 0
+        var hookedBannerCount = 0
+        var hookedConsentCount = 0
+        var hookedDocumentListCount = 0
 
         // 1. Redirect document cache and hook readable MediaStore export.
         cacheClasses.forEach { classDef ->
@@ -262,11 +334,11 @@ val redirectCachePatch = patch(
                         if-lez t1, :skip_reg
                         const/4 t1, 0x0
                         aget-object t0, t0, t1
-                        instance-of t1, t0, $dtoType
+                        instance-of t1, t0, ${docFields.dtoType}
                         if-eqz t1, :skip_reg
-                        check-cast t0, $dtoType
-                        iget-object t1, t0, $idFieldRef
-                        iget-object t0, t0, $nameFieldRef
+                        check-cast t0, ${docFields.dtoType}
+                        iget-object t1, t0, ${docFields.idFieldRef}
+                        iget-object t0, t0, ${docFields.nameFieldRef}
                         invoke-static { t1, t0 }, $EXTENSION_CLASS->registerDocumentName(Ljava/lang/String;Ljava/lang/String;)V
                         :skip_reg
                         nop
@@ -384,16 +456,12 @@ val redirectCachePatch = patch(
                     }
 
                     indices.asReversed().forEach { index ->
-                        val instruction = instructions[index]
-                        val regs = instruction.registersUsed
-                        val replacement = if (instruction.opcode == Opcode.INVOKE_VIRTUAL_RANGE) {
-                            "invoke-static/range { v${regs.first()} .. v${regs.last()} }, " +
-                                "$EXTENSION_CLASS->getPackageInfo(Landroid/content/pm/PackageManager;Ljava/lang/String;I)Landroid/content/pm/PackageInfo;"
-                        } else {
-                            "invoke-static { ${regs.joinToString(", ") { "v$it" }} }, " +
-                                "$EXTENSION_CLASS->getPackageInfo(Landroid/content/pm/PackageManager;Ljava/lang/String;I)Landroid/content/pm/PackageInfo;"
-                        }
-                        method.replaceInstruction(index, replacement)
+                        replaceInvokeWithStatic(
+                            method,
+                            index,
+                            instructions[index],
+                            "$EXTENSION_CLASS->getPackageInfo(Landroid/content/pm/PackageManager;Ljava/lang/String;I)Landroid/content/pm/PackageInfo;"
+                        )
                         spoofedSignatureCount++
                     }
                 }
@@ -404,28 +472,143 @@ val redirectCachePatch = patch(
             }
         }
 
-        // 5. Optionally disable fullscreen interstitial ads (load & show).
-        if (disableFullscreenAds) {
-            interstitialClasses.forEach { classDef ->
-                val mutableClass = mutableClassDefBy(classDef)
-                mutableClass.methods.forEach { method ->
-                    val instructions = method.instructionsOrNull ?: return@forEach
-                    val indices = instructions.mapIndexedNotNull { index, instruction ->
-                        val ref = (instruction as? ReferenceInstruction)?.reference as? MethodReference
-                        if (ref != null && isInterstitialAdLoadOrShow(ref)) index else null
-                    }
-                    indices.asReversed().forEach { index ->
-                        method.replaceInstruction(index, "nop")
-                        removedInterstitialCount++
-                    }
+        // 5. Route fullscreen ads, banners, and UMP consent through hot-configurable extension controls.
+        interstitialClasses.forEach { classDef ->
+            val mutableClass = mutableClassDefBy(classDef)
+            mutableClass.methods.forEach { method ->
+                val instructions = method.instructionsOrNull ?: return@forEach
+                val indices = instructions.mapIndexedNotNull { index, instruction ->
+                    val ref = (instruction as? ReferenceInstruction)?.reference as? MethodReference
+                    if (ref != null && isInterstitialAdLoadOrShow(ref)) index else null
                 }
-            }
-
-            if (removedInterstitialCount == 0) {
-                throw PatchException("Could not find any InterstitialAd load/show calls to disable")
+                indices.asReversed().forEach { index ->
+                    val instruction = instructions[index]
+                    val ref = (instruction as ReferenceInstruction).reference as MethodReference
+                    val target = if (ref.parameterTypes == INTERSTITIAL_LOAD_PARAMS) {
+                        "$EXTENSION_CLASS->loadInterstitialAd(Landroid/content/Context;Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Object;)V"
+                    } else {
+                        "$EXTENSION_CLASS->showInterstitialAd(Ljava/lang/Object;Landroid/app/Activity;)V"
+                    }
+                    replaceInvokeWithStatic(method, index, instruction, target)
+                    hookedInterstitialCount++
+                }
             }
         }
 
+        bannerClasses.forEach { classDef ->
+            val mutableClass = mutableClassDefBy(classDef)
+            mutableClass.methods.forEach { method ->
+                val instructions = method.instructionsOrNull ?: return@forEach
+                val indices = instructions.mapIndexedNotNull { index, instruction ->
+                    val ref = (instruction as? ReferenceInstruction)?.reference as? MethodReference
+                    if (ref != null && isBannerAdLoad(ref)) index else null
+                }
+                indices.asReversed().forEach { index ->
+                    replaceInvokeWithStatic(
+                        method,
+                        index,
+                        instructions[index],
+                        "$EXTENSION_CLASS->loadBannerAd(Landroid/view/View;Ljava/lang/Object;)V"
+                    )
+                    hookedBannerCount++
+                }
+            }
+        }
+
+        consentClasses.forEach { classDef ->
+            val mutableClass = mutableClassDefBy(classDef)
+            mutableClass.methods.forEach { method ->
+                val instructions = method.instructionsOrNull ?: return@forEach
+                val indices = instructions.mapIndexedNotNull { index, instruction ->
+                    val ref = (instruction as? ReferenceInstruction)?.reference as? MethodReference
+                    if (ref != null && isConsentInfoRequest(ref)) index else null
+                }
+                indices.asReversed().forEach { index ->
+                    replaceInvokeWithStatic(
+                        method,
+                        index,
+                        instructions[index],
+                        "$EXTENSION_CLASS->requestConsentInfoUpdate(Ljava/lang/Object;Landroid/app/Activity;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V"
+                    )
+                    hookedConsentCount++
+                }
+            }
+        }
+
+        // 6. Attach long-press Share / Open with... menu to document list items.
+        adapterCandidates.forEach { classDef ->
+            val mutableClass = mutableClassDefBy(classDef)
+            mutableClass.methods.forEach { method ->
+                val instructions = method.instructionsOrNull ?: return@forEach
+                val checkCastIndex = instructions.indexOfFirst { instruction ->
+                    instruction.opcode == Opcode.CHECK_CAST &&
+                        (instruction as? ReferenceInstruction)?.reference.toString() == docFields.dtoType
+                }
+                if (checkCastIndex < 0) return@forEach
+
+                val clickIndices = instructions.mapIndexedNotNull { index, instruction ->
+                    if (index > checkCastIndex &&
+                        instruction is ReferenceInstruction &&
+                        instruction.reference.toString() == VIEW_SET_ON_CLICK_REF
+                    ) {
+                        index
+                    } else {
+                        null
+                    }
+                }
+                if (clickIndices.isEmpty()) return@forEach
+
+                val dtoReg = (instructions[checkCastIndex] as OneRegisterInstruction).registerA
+                clickIndices.asReversed().forEach { index ->
+                    val clickRegs = instructions[index].registersUsed
+                    if (clickRegs.size != 2 || clickRegs.any { it > 15 } || dtoReg > 15) {
+                        throw PatchException("Unexpected register layout in ${mutableClass.type}->${method.name}")
+                    }
+                    method.replaceInstruction(
+                        index,
+                        "invoke-static { v${clickRegs[0]}, v${clickRegs[1]}, v$dtoReg }, " +
+                            "$EXTENSION_CLASS->bindDocumentRow(Landroid/view/View;Landroid/view/View\$OnClickListener;Ljava/lang/Object;)V"
+                    )
+                    hookedDocumentListCount++
+                }
+            }
+        }
+
+        // 7. Inject resolved DocumentDto field names and patch defaults into RedirectCacheExtension.
+        val extDef = extensionClassDef
+            ?: throw PatchException("Could not find $EXTENSION_CLASS")
+        val mutableExt = mutableClassDefBy(extDef)
+        val docSpecValue = "${docFields.idFieldName}|${docFields.nameFieldName}|${docFields.extFieldName}|${docFields.urlFieldName}"
+        val flagSpecValue = listOf(
+            hideBannerAds,
+            disableFullscreenAds,
+            skipConsentDialog,
+            enableLongPressMenu,
+        ).joinToString("|") { if (it) "1" else "0" }
+
+        var replacedSpecCount = 0
+        mutableExt.methods.forEach { method ->
+            val instructions = method.instructionsOrNull ?: return@forEach
+            instructions.forEachIndexed { index, instruction ->
+                if (instruction !is ReferenceInstruction) return@forEachIndexed
+                val str = (instruction.reference as? StringReference)?.string ?: return@forEachIndexed
+                val reg = (instruction as? OneRegisterInstruction)?.registerA ?: return@forEachIndexed
+                when (str) {
+                    DOC_SPEC_SENTINEL -> {
+                        method.replaceInstruction(index, "const-string v$reg, \"$docSpecValue\"")
+                        replacedSpecCount++
+                    }
+                    DEFAULT_FLAGS_SENTINEL -> {
+                        method.replaceInstruction(index, "const-string v$reg, \"$flagSpecValue\"")
+                        replacedSpecCount++
+                    }
+                }
+            }
+        }
+
+        if (replacedSpecCount < 2) {
+            throw PatchException("Failed to inject extension metadata constants ($replacedSpecCount)")
+        }
         if (replacedCacheCount == 0) {
             throw PatchException("No getCacheDir() calls were replaced in DocumentViewActivity or its AsyncTasks")
         }
@@ -435,7 +618,36 @@ val redirectCachePatch = patch(
         if (spoofedInstallerCount == 0) {
             throw PatchException("No installer source calls were found to spoof")
         }
+        if (hookedInterstitialCount == 0) {
+            throw PatchException("Could not find any InterstitialAd load/show calls")
+        }
+        if (hookedBannerCount == 0) {
+            throw PatchException("Could not find any BaseAdView banner load calls")
+        }
+        if (hookedConsentCount == 0) {
+            throw PatchException("Could not find UMP ConsentInformation request call")
+        }
+        if (hookedDocumentListCount == 0) {
+            throw PatchException("Could not find document list adapter click handler")
+        }
     }
+}
+
+private fun replaceInvokeWithStatic(
+    method: MutableMethod,
+    index: Int,
+    instruction: Instruction,
+    targetMethodRef: String,
+) {
+    val regs = instruction.registersUsed
+    val replacement = if (instruction.opcode == Opcode.INVOKE_VIRTUAL_RANGE ||
+        instruction.opcode == Opcode.INVOKE_STATIC_RANGE
+    ) {
+        "invoke-static/range { v${regs.first()} .. v${regs.last()} }, $targetMethodRef"
+    } else {
+        "invoke-static { ${regs.joinToString(", ") { "v$it" }} }, $targetMethodRef"
+    }
+    method.replaceInstruction(index, replacement)
 }
 
 private fun isInterstitialAdLoadOrShow(ref: MethodReference): Boolean =
@@ -443,17 +655,35 @@ private fun isInterstitialAdLoadOrShow(ref: MethodReference): Boolean =
         ref.returnType == "V" &&
         (ref.parameterTypes == INTERSTITIAL_LOAD_PARAMS || ref.parameterTypes == INTERSTITIAL_SHOW_PARAMS)
 
+private fun isBannerAdLoad(ref: MethodReference): Boolean =
+    ref.definingClass == BASE_AD_VIEW_TYPE &&
+        ref.returnType == "V" &&
+        ref.parameterTypes == listOf(AD_REQUEST_TYPE)
+
+private fun isConsentInfoRequest(ref: MethodReference): Boolean =
+    ref.definingClass == UMP_CONSENT_INFO_TYPE &&
+        ref.returnType == "V" &&
+        ref.parameterTypes.size == 4 &&
+        ref.parameterTypes[1] == CONSENT_REQUEST_PARAMS_TYPE
+
 private data class DocumentDtoFields(
     val dtoType: String,
     val idFieldRef: String,
     val nameFieldRef: String,
+    val idFieldName: String,
+    val nameFieldName: String,
+    val extFieldName: String,
+    val urlFieldName: String,
 )
 
 /**
- * Discovers the obfuscated DocumentDto class and its `id` and `name` String fields
- * from DocumentViewActivity's export method (which uses ACTION_CREATE_DOCUMENT).
+ * Discovers the obfuscated DocumentDto class and its `id`, `name`, `ext`, and `url` String fields
+ * from DocumentViewActivity and its PDF downloader AsyncTask.
  */
-private fun resolveDocumentDtoFields(activityClassDef: ClassDef): DocumentDtoFields {
+private fun resolveDocumentDtoFields(
+    activityClassDef: ClassDef,
+    cacheClasses: List<ClassDef>,
+): DocumentDtoFields {
     for (method in activityClassDef.methods) {
         val instructions = method.implementation?.instructions?.toList() ?: continue
         val createDocIndex = instructions.indexOfFirst { instruction ->
@@ -485,12 +715,51 @@ private fun resolveDocumentDtoFields(activityClassDef: ClassDef): DocumentDtoFie
             .firstOrNull { it.definingClass == dtoType && it.type == "Ljava/lang/String;" }
             ?: continue
 
+        val (extField, urlField) = resolveExtAndUrlFields(dtoType, idField.name, cacheClasses)
+
         return DocumentDtoFields(
             dtoType = dtoType,
             idFieldRef = "${idField.definingClass}->${idField.name}:${idField.type}",
             nameFieldRef = "${nameField.definingClass}->${nameField.name}:${nameField.type}",
+            idFieldName = idField.name,
+            nameFieldName = nameField.name,
+            extFieldName = extField.name,
+            urlFieldName = urlField.name,
         )
     }
 
-    throw PatchException("Could not resolve DocumentDto id/name fields from $DOCUMENT_ACTIVITY_TYPE")
+    throw PatchException("Could not resolve DocumentDto fields from $DOCUMENT_ACTIVITY_TYPE")
+}
+
+private fun resolveExtAndUrlFields(
+    dtoType: String,
+    idFieldName: String,
+    cacheClasses: List<ClassDef>,
+): Pair<FieldReference, FieldReference> {
+    for (classDef in cacheClasses) {
+        if (classDef.superclass != "Landroid/os/AsyncTask;") continue
+        for (method in classDef.methods) {
+            if (method.name != "doInBackground") continue
+            val instructions = method.implementation?.instructions?.toList() ?: continue
+            val urlInitIndex = instructions.indexOfFirst { instruction ->
+                instruction is ReferenceInstruction && instruction.reference.toString() == URL_INIT_REF
+            }
+            if (urlInitIndex < 0) continue
+
+            val dtoReads = instructions
+                .take(urlInitIndex)
+                .filter { it.opcode == Opcode.IGET_OBJECT }
+                .mapNotNull { (it as? ReferenceInstruction)?.reference as? FieldReference }
+                .filter { it.definingClass == dtoType && it.type == "Ljava/lang/String;" }
+
+            val urlField = dtoReads.lastOrNull() ?: continue
+            val extField = dtoReads.firstOrNull {
+                it.name != idFieldName && it.name != urlField.name
+            } ?: continue
+
+            return extField to urlField
+        }
+    }
+
+    throw PatchException("Could not resolve ext/url fields on $dtoType")
 }
