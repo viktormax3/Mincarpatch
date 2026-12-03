@@ -1,3 +1,9 @@
+## [1.4.0](https://github.com/viktormax3/Mincarpatch/compare/v1.3.2...v1.4.0) (2026-12-03)
+
+### ✨ New Features
+
+* spoof Play Store signature for backend AES key derivation ([7e51a7d](https://github.com/viktormax3/Mincarpatch/commit/7e51a7dcefc13e9e305ff57d27c89f496d970fe2))
+
 ## [1.3.2](https://github.com/viktormax3/Mincarpatch/compare/v1.3.1...v1.3.2) (2026-12-03)
 
 ### 🐛 Bug Fixes
