@@ -1,3 +1,9 @@
+## [1.7.0](https://github.com/viktormax3/Mincarpatch/compare/v1.6.0...v1.7.0) (2026-12-03)
+
+### ✨ New Features
+
+* expose live patch settings in toolbar menu for all users ([aabb853](https://github.com/viktormax3/Mincarpatch/commit/aabb85397e184b056ae9f90985945511d12141ba))
+
 ## [1.6.0](https://github.com/viktormax3/Mincarpatch/compare/v1.5.0...v1.6.0) (2026-12-03)
 
 ### ✨ New Features
