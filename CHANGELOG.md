@@ -1,3 +1,9 @@
+## [1.3.1](https://github.com/viktormax3/Mincarpatch/compare/v1.3.0...v1.3.1) (2026-12-03)
+
+### 🐛 Bug Fixes
+
+* hook window setup at entry to prevent VerifyError ([ca4d37e](https://github.com/viktormax3/Mincarpatch/commit/ca4d37ed2e73baec153e5341a2aa18174e191a87))
+
 ## [1.3.0](https://github.com/viktormax3/Mincarpatch/compare/v1.2.0...v1.3.0) (2026-12-03)
 
 ### ✨ New Features
