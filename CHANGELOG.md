@@ -1,3 +1,10 @@
+## [1.7.1](https://github.com/viktormax3/Mincarpatch/compare/v1.7.0...v1.7.1) (2026-12-03)
+
+### 🐛 Bug Fixes
+
+* complete initialization when skipping consent and fix share URIs ([c543f5e](https://github.com/viktormax3/Mincarpatch/commit/c543f5ef66357f91f11f4236760a7ebb7bba9605))
+* instantiate main looper Handler when skipping consent ([7489d61](https://github.com/viktormax3/Mincarpatch/commit/7489d61b89dfc598b2291968dee5c8826fa832f5))
+
 ## [1.7.0](https://github.com/viktormax3/Mincarpatch/compare/v1.6.0...v1.7.0) (2026-12-03)
 
 ### ✨ New Features
