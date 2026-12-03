@@ -1,3 +1,9 @@
+## [1.5.0](https://github.com/viktormax3/Mincarpatch/compare/v1.4.0...v1.5.0) (2026-12-03)
+
+### ✨ New Features
+
+* restore optional fullscreen ad blocking disabled by default ([388803c](https://github.com/viktormax3/Mincarpatch/commit/388803c6e511d0d15db9a5000aeac08d804c8d46))
+
 ## [1.4.0](https://github.com/viktormax3/Mincarpatch/compare/v1.3.2...v1.4.0) (2026-12-03)
 
 ### ✨ New Features

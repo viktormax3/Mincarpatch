@@ -1,10 +1,10 @@
 {
   "NOTE": "Do NOT manually edit this file. This file is automatically updated when semantic release (release.yml) runs. Manually editing this file can break your releases and break third party tools that use this file.",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "patches": [
     {
       "name": "Carmin: All-in-One Patch",
-      "description": "Saves readable documents to /sdcard/Download/Carmin without extra permissions, spoofs installer source & Play Store signature, and fixes notch/navbar fullscreen overlap.",
+      "description": "Saves readable documents to /sdcard/Download/Carmin without extra permissions, spoofs installer source & Play Store signature, fixes notch/navbar fullscreen overlap, and optionally disables fullscreen ads.",
       "default": true,
       "category": null,
       "compatiblePackages": [
@@ -65,6 +65,15 @@
           "required": true,
           "type": "boolean (Kotlin reflection is not available)",
           "default": true,
+          "values": null
+        },
+        {
+          "key": "disableFullscreenAds",
+          "title": "Disable fullscreen ads (optional)",
+          "description": "Skips full-screen interstitial ads while leaving banner ads untouched. Disabled by default as some flows check ad completion.",
+          "required": true,
+          "type": "boolean (Kotlin reflection is not available)",
+          "default": false,
           "values": null
         }
       ]
