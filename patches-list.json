@@ -1,10 +1,10 @@
 {
   "NOTE": "Do NOT manually edit this file. This file is automatically updated when semantic release (release.yml) runs. Manually editing this file can break your releases and break third party tools that use this file.",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "patches": [
     {
-      "name": "Carmin: Download cache & installer spoof",
-      "description": "Saves readable copies of PDF, SVG and images to /sdcard/Download/Carmin without extra permissions, and spoofs the installer source for devices without Play Store.",
+      "name": "Carmin: All-in-One Patch",
+      "description": "Saves readable documents to /sdcard/Download/Carmin without extra permissions, spoofs installer source, fixes notch/navbar fullscreen overlap, and optionally disables blocking fullscreen ads.",
       "default": true,
       "category": null,
       "compatiblePackages": [
@@ -48,6 +48,24 @@
             "Samsung Galaxy Store": "com.sec.android.app.samsungapps",
             "Xiaomi GetApps": "com.xiaomi.mipicks"
           }
+        },
+        {
+          "key": "fixDisplayInsets",
+          "title": "Fix fullscreen & notch/navbar overlap",
+          "description": "Applies safe WindowInsets and immersive bars on Android 11-15 so notch and navigation bar never cover the UI.",
+          "required": true,
+          "type": "boolean (Kotlin reflection is not available)",
+          "default": true,
+          "values": null
+        },
+        {
+          "key": "disableFullscreenAds",
+          "title": "Disable fullscreen ads (temporary)",
+          "description": "Skips full-screen interstitial ads that freeze the app, while leaving banner ads untouched.",
+          "required": true,
+          "type": "boolean (Kotlin reflection is not available)",
+          "default": true,
+          "values": null
         }
       ]
     }

@@ -1,3 +1,9 @@
+## [1.3.0](https://github.com/viktormax3/Mincarpatch/compare/v1.2.0...v1.3.0) (2026-12-03)
+
+### ✨ New Features
+
+* fix notch/navbar display insets and disable fullscreen ads ([86b4658](https://github.com/viktormax3/Mincarpatch/commit/86b465817529a86a7c25dc4af4f1ae0d5e38b2b0))
+
 ## [1.2.0](https://github.com/viktormax3/Mincarpatch/compare/v1.1.0...v1.2.0) (2026-12-03)
 
 ### ✨ New Features
