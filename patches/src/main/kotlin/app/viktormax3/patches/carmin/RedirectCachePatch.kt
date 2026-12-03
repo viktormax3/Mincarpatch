@@ -9,7 +9,6 @@ import app.morphe.patcher.patch.classDefForEach
 import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.patch
 import app.morphe.patcher.patch.stringOption
-import app.morphe.patcher.util.addInstructionsAtControlFlowLabel
 import app.morphe.patcher.util.registersUsed
 import app.viktormax3.patches.shared.Constants.COMPATIBILITY_CARMIN
 import com.android.tools.smali.dexlib2.Opcode
@@ -298,13 +297,9 @@ val redirectCachePatch = patch(
                     }
                     if (!hasFullscreenPref || !hasSetFlags) return@forEach
 
-                    val returnIndex = instructions.indexOfLast { it.opcode == Opcode.RETURN_VOID }
-                    if (returnIndex < 0) {
-                        throw PatchException("Could not find return-void in ${mutableClass.type}->${method.name}")
-                    }
-
-                    method.addInstructionsAtControlFlowLabel(
-                        returnIndex,
+                    // Hook at index 0 before the original method overwrites p0 with Window from getWindow().
+                    method.addInstructions(
+                        0,
                         """
                             move-object/from16 t0, p0
                             invoke-static { t0 }, $EXTENSION_CLASS->fixDisplayAndInsets(Landroid/app/Activity;)V

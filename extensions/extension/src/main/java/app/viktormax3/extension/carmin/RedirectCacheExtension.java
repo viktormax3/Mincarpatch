@@ -11,6 +11,8 @@ import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.MediaStore;
 import android.view.DisplayCutout;
 import android.view.View;
@@ -53,22 +55,20 @@ public final class RedirectCacheExtension {
         if (activity == null) {
             return;
         }
-        final Window window = activity.getWindow();
-        if (window == null) {
-            return;
-        }
-
-        final boolean isFullscreen = activity
-            .getSharedPreferences("Carmin", Context.MODE_PRIVATE)
-            .getBoolean("fullscreen-mode", false);
-
-        final View decorView = window.getDecorView();
-        // Run after setContentView() completes so AppCompat's final root container is attached.
-        decorView.post(() -> {
+        // Post onto the main Looper so requestWindowFeature() and setContentView() in onCreate()
+        // complete first before touching DecorView or AppCompat's root container.
+        new Handler(Looper.getMainLooper()).post(() -> {
             if (activity.isFinishing() || activity.isDestroyed()) {
                 return;
             }
-            applyWindowInsetsFix(activity, window, decorView, isFullscreen);
+            Window window = activity.getWindow();
+            if (window == null) {
+                return;
+            }
+            boolean isFullscreen = activity
+                .getSharedPreferences("Carmin", Context.MODE_PRIVATE)
+                .getBoolean("fullscreen-mode", false);
+            applyWindowInsetsFix(activity, window, window.getDecorView(), isFullscreen);
         });
     }
 
