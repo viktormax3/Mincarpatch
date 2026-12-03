@@ -24,6 +24,13 @@ private const val GET_CACHE_DIR_REF = "Landroid/content/Context;->getCacheDir()L
 private const val FILE_OUTPUT_STREAM_INIT = "Ljava/io/FileOutputStream;-><init>(Ljava/io/File;)V"
 private const val CREATE_DOCUMENT_ACTION = "android.intent.action.CREATE_DOCUMENT"
 private const val WINDOW_SET_FLAGS_REF = "Landroid/view/Window;->setFlags(II)V"
+private const val GET_PACKAGE_INFO_REF =
+    "Landroid/content/pm/PackageManager;->getPackageInfo(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;"
+private const val MORPHE_SPOOF_GET_PACKAGE_INFO_REF =
+    "Lapp/morphe/extension/signature/SignatureSpoof;->getPackageInfo(Landroid/content/pm/PackageManager;Ljava/lang/String;I)Landroid/content/pm/PackageInfo;"
+private const val AES_CIPHER_TRANSFORM = "AES/CBC/PKCS5Padding"
+private const val SHA256_ALGORITHM = "SHA-256"
+private const val PACKAGE_INFO_SIGNATURES_FIELD = "Landroid/content/pm/PackageInfo;->signatures:[Landroid/content/pm/Signature;"
 
 private val INSTALLER_METHOD_REFS = setOf(
     "Landroid/content/pm/PackageManager;->getInstallerPackageName(Ljava/lang/String;)Ljava/lang/String;",
@@ -35,7 +42,7 @@ private val INSTALLER_METHOD_REFS = setOf(
 @Suppress("unused")
 val redirectCachePatch = patch(
     name = "Carmin: All-in-One Patch",
-    description = "Saves readable documents to /sdcard/Download/Carmin without extra permissions, spoofs installer source, and fixes notch/navbar fullscreen overlap.",
+    description = "Saves readable documents to /sdcard/Download/Carmin without extra permissions, spoofs installer source & Play Store signature, and fixes notch/navbar fullscreen overlap.",
     default = true,
 ) {
     compatibleWith(COMPATIBILITY_CARMIN)
@@ -64,6 +71,14 @@ val redirectCachePatch = patch(
         required = true,
     )
 
+    val spoofSignatureOption = booleanOption(
+        key = "spoofSignature",
+        default = true,
+        title = "Spoof Play Store signature",
+        description = "Preserves the Play Store signing certificate for Carmin's backend AES-128 key derivation (LU/m->f / LL/a) and Firebase after re-signing.",
+        required = true,
+    )
+
     execute {
         val spoofedInstaller = installerPackageOption.value
             ?.trim()
@@ -73,10 +88,14 @@ val redirectCachePatch = patch(
             ?: "com.android.vending"
 
         val fixDisplayInsets = fixDisplayInsetsOption.value ?: true
+        val spoofSignature = spoofSignatureOption.value ?: true
 
         val cacheClasses = mutableListOf<ClassDef>()
         val installerClasses = mutableListOf<ClassDef>()
         val windowSetupClasses = mutableListOf<ClassDef>()
+        val signatureClasses = mutableListOf<ClassDef>()
+        var foundCryptoSignatureClass = false
+        var cryptoUsesExistingSpoof = false
 
         // Single read-only scan across all classes so only modified classes become mutable.
         classDefForEach { classDef ->
@@ -85,15 +104,22 @@ val redirectCachePatch = patch(
                     classDef.fields.any { it.type == DOCUMENT_ACTIVITY_TYPE }
                 )
             val isGmsInternal = classDef.type.startsWith("Lcom/google/android/gms/")
+            val isExtensionHelper = classDef.type == EXTENSION_CLASS ||
+                classDef.type.startsWith("Lapp/morphe/extension/signature/")
 
             var hasCacheDirCall = false
             var hasInstallerCall = false
             var hasWindowSetup = false
+            var hasGetPackageInfoCall = false
 
             for (method in classDef.methods) {
                 val instructions = method.implementation?.instructions ?: continue
                 var methodHasFullscreenPref = false
                 var methodHasSetFlags = false
+                var methodHasAes = false
+                var methodHasSha256 = false
+                var methodHasSignaturesField = false
+                var methodHasExistingSpoof = false
 
                 for (instruction in instructions) {
                     if (instruction !is ReferenceInstruction) continue
@@ -105,6 +131,20 @@ val redirectCachePatch = patch(
                     }
                     if (refStr in INSTALLER_METHOD_REFS) {
                         hasInstallerCall = true
+                    }
+                    if (spoofSignature && !isExtensionHelper) {
+                        if (refStr == GET_PACKAGE_INFO_REF) {
+                            hasGetPackageInfoCall = true
+                        } else if (refStr == MORPHE_SPOOF_GET_PACKAGE_INFO_REF) {
+                            methodHasExistingSpoof = true
+                        }
+                        if ((ref as? StringReference)?.string == AES_CIPHER_TRANSFORM) {
+                            methodHasAes = true
+                        } else if ((ref as? StringReference)?.string == SHA256_ALGORITHM) {
+                            methodHasSha256 = true
+                        } else if (refStr == PACKAGE_INFO_SIGNATURES_FIELD) {
+                            methodHasSignaturesField = true
+                        }
                     }
                     if (fixDisplayInsets && !isGmsInternal &&
                         method.parameterTypes == listOf("Landroidx/appcompat/app/AppCompatActivity;") &&
@@ -121,11 +161,18 @@ val redirectCachePatch = patch(
                 if (methodHasFullscreenPref && methodHasSetFlags) {
                     hasWindowSetup = true
                 }
+                if (methodHasAes && methodHasSha256 && methodHasSignaturesField) {
+                    foundCryptoSignatureClass = true
+                    if (methodHasExistingSpoof) {
+                        cryptoUsesExistingSpoof = true
+                    }
+                }
             }
 
             if (hasCacheDirCall) cacheClasses += classDef
             if (hasInstallerCall) installerClasses += classDef
             if (hasWindowSetup) windowSetupClasses += classDef
+            if (hasGetPackageInfoCall) signatureClasses += classDef
         }
 
         val activityClassDef = cacheClasses.firstOrNull { it.type == DOCUMENT_ACTIVITY_TYPE }
@@ -137,6 +184,7 @@ val redirectCachePatch = patch(
         var exportHookCount = 0
         var spoofedInstallerCount = 0
         var windowHookCount = 0
+        var spoofedSignatureCount = 0
 
         // 1. Redirect document cache and hook readable MediaStore export.
         cacheClasses.forEach { classDef ->
@@ -282,6 +330,48 @@ val redirectCachePatch = patch(
 
             if (windowHookCount == 0) {
                 throw PatchException("Could not find Carmin fullscreen/window setup helper to fix insets")
+            }
+        }
+
+        // 4. Spoof Play Store signing certificate for Carmin's backend AES-128 key & Firebase.
+        if (spoofSignature) {
+            if (!foundCryptoSignatureClass) {
+                throw PatchException("Could not find Carmin AES signature key derivation class")
+            }
+
+            signatureClasses.forEach { classDef ->
+                val mutableClass = mutableClassDefBy(classDef)
+
+                mutableClass.methods.forEach { method ->
+                    val instructions = method.instructionsOrNull ?: return@forEach
+                    val indices = instructions.mapIndexedNotNull { index, instruction ->
+                        if (instruction is ReferenceInstruction &&
+                            instruction.reference.toString() == GET_PACKAGE_INFO_REF
+                        ) {
+                            index
+                        } else {
+                            null
+                        }
+                    }
+
+                    indices.asReversed().forEach { index ->
+                        val instruction = instructions[index]
+                        val regs = instruction.registersUsed
+                        val replacement = if (instruction.opcode == Opcode.INVOKE_VIRTUAL_RANGE) {
+                            "invoke-static/range { v${regs.first()} .. v${regs.last()} }, " +
+                                "$EXTENSION_CLASS->getPackageInfo(Landroid/content/pm/PackageManager;Ljava/lang/String;I)Landroid/content/pm/PackageInfo;"
+                        } else {
+                            "invoke-static { ${regs.joinToString(", ") { "v$it" }} }, " +
+                                "$EXTENSION_CLASS->getPackageInfo(Landroid/content/pm/PackageManager;Ljava/lang/String;I)Landroid/content/pm/PackageInfo;"
+                        }
+                        method.replaceInstruction(index, replacement)
+                        spoofedSignatureCount++
+                    }
+                }
+            }
+
+            if (spoofedSignatureCount == 0 && !cryptoUsesExistingSpoof) {
+                throw PatchException("No getPackageInfo() calls were replaced for signature spoofing")
             }
         }
 

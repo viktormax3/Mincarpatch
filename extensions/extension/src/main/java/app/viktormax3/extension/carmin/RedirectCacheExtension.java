@@ -5,6 +5,9 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Insets;
@@ -14,6 +17,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
+import android.util.Base64;
 import android.view.DisplayCutout;
 import android.view.View;
 import android.view.ViewGroup;
@@ -39,12 +43,73 @@ public final class RedirectCacheExtension {
 
     private static final String TARGET_SUBFOLDER = "Carmin";
     private static final String PREFS_NAME = "carmin_patch_exports";
+    private static final String CARMIN_PACKAGE_NAME = "com.min.car";
+    private static final String CARMIN_PLAY_SIGNATURE_B64 =
+        "MIIFhzCCA2+gAwIBAgIVAL7SDUaNvNi/ARUvgq5wztWvahFzMA0GCSqGSIb3DQEBCwUAMHQxCzAJBgNV"
+            + "BAYTAlVTMRMwEQYDVQQIEwpDYWxpZm9ybmlhMRYwFAYDVQQHEw1Nb3VudGFpbiBWaWV3MRQwEgYD"
+            + "VQQKEwtHb29nbGUgSW5jLjEQMA4GA1UECxMHQW5kcm9pZDEQMA4GA1UEAxMHQW5kcm9pZDAeFw0x"
+            + "OTA0MjExNTIwMzhaFw00OTA0MjExNTIwMzhaMHQxCzAJBgNVBAYTAlVTMRMwEQYDVQQIEwpDYWxp"
+            + "Zm9ybmlhMRYwFAYDVQQHEw1Nb3VudGFpbiBWaWV3MRQwEgYDVQQKEwtHb29nbGUgSW5jLjEQMA4G"
+            + "A1UECxMHQW5kcm9pZDEQMA4GA1UEAxMHQW5kcm9pZDCCAiIwDQYJKoZIhvcNAQEBBQADggIPADCC"
+            + "AgoCggIBAONMcXfh2U1Eaj8v2GRwFuOAaRXMEBHKmQBAZzU5eIzKVeGwVNHbcacbtBob8nF4O3sp"
+            + "lUVFULYuGw2839ITHjepVSP80dHJ7969viZnd+U8SHfHzpcttqmvjlMNK0IJWyfd3MLxoSBhFK3E"
+            + "6uwz1cBA6ERj2QgpVNQ0KW/Y1+9Oe2S+p/OHLblEdfb4mC1OLYcCqD+wZtpSd9EvMO9Tup4BJM6"
+            + "w/SOuZyY/tyiqkQDG+guiHF73WzfL+igOShYab3eaj3+TkNQ1uHrhyIQeyaQMvULRv9uI1WomLN0"
+            + "pwUGB9SCXZ2/038PeTN9NzVJk4Mi7jads0nX38pfyqIYxGqJ7LxWuJcSjf2gpNwDR4pT7Dv5CGqY"
+            + "sRuXPUZ3ovMXjCpPpfHGpXaqnaI2rDzHu5sx6fl4KK2NljaL1TGMchp8OLGicUTx/x1wY3EZdOVW"
+            + "yOi6uf3glMoNPh759wQ9R5bi8p3Awafhl+8CHlWhXo3zf2VGLt2OfUnOWu5ZSGiw31lS78yVO+mx"
+            + "DuDl8nCfk+Gj/OkFV5fi2fl8MxGuLSsMdMhh8oOeadhtp91nWsuIkhsFYcrBaXp05zz2PDfLeFwY"
+            + "02vIfKu2rr94dG/JEW/wNwj0tT2h8yKdWfPz9rGWmQ5SD55JE5hGy+sDgXcZzIxRUNPLS4DYcNQm"
+            + "MyHQXrQLrAgMBAAGjEDAOMAwGA1UdEwQFMAMBAf8wDQYJKoZIhvcNAQELBQADggIBABJPaiOzO5Wh"
+            + "+NbZmyXnyH74MrJM9/sPvUi03fIlNX6JMJbm6CylGgjrQyi2r0aCHtsIxd4kXJqrP7Mh6Em1OGSj"
+            + "1sRMwJmDPdXfj8n8dRHqjU7+gf0d0qM9SYs4S4VEy0SQRzL9A7iHibXxMMlCnfcpoeAnRA1TSaFo"
+            + "l2PC6FrBGfqVqkNaVrbPgzesQ/nyDuNjSc83+UwNBJ/EcSTOu7ZeOKj2sIdQXDnQjdOYkfSDnKlY"
+            + "NVKCUMZ6+Jpoh9Wt/UlquLEmxYTAM5JKROYqe/H4dMX1XIsBzByTQHsonV2lmLc3Iy1mCDAl8/MY"
+            + "qivbLoyEkAo4KkuxVSAROpnaJZJKL6kYC0UV1EKr/wlA6A8Gb5Pg4bGxufvj+ygIDk6uj/NBEPhqG"
+            + "CAgg2hr6XusCbgawexjELMokSPvtp4vR+5INRk8xTZNltAO5t/Vs1o8JjSCcpjeJR0wVTwfyYNqu"
+            + "FR2cgwMHR3aBlaoa9PcjwXZDAD1lzkZnUgt0XStY2NrJYfmxmvaBKNtOZ66EHI9YlWAWshpGFDCJ"
+            + "QzTCUtYx2ZPaKhEXTGwKNXGnrImJggnKZgnUiE4ZdhwVe9bSJ8i2blhfOXQvyZ40bS2yP5KSRs6i"
+            + "GHtx2x4e4eGrtihVvyY4BESZIeuZ9oe0/PIONNrAEqsCWV2rK0pdCYyQFvlI/FL";
     private static final int MAX_FILENAME_BASE_LENGTH = 120;
     private static final Pattern NUMERIC_ENTITY_PATTERN = Pattern.compile("&#(x?[0-9a-fA-F]+);");
     private static final ExecutorService EXPORT_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final ConcurrentHashMap<String, String> DOCUMENT_NAMES = new ConcurrentHashMap<>();
+    private static volatile Signature spoofedSignature;
 
     private RedirectCacheExtension() {
+    }
+
+    /**
+     * Spoofs Carmin's own signing certificate so its backend AES-128 key/IV derivation
+     * and Firebase installation cert hash keep matching the official Play Store release
+     * after re-signing, without altering other packages' signatures.
+     */
+    @SuppressWarnings("deprecation")
+    public static PackageInfo getPackageInfo(PackageManager pm, String packageName, int flags)
+        throws PackageManager.NameNotFoundException {
+        PackageInfo info = pm.getPackageInfo(packageName, flags);
+        if (info != null && CARMIN_PACKAGE_NAME.equals(info.packageName)) {
+            Signature sig = getSpoofedSignature();
+            if (info.signatures != null && info.signatures.length > 0) {
+                info.signatures[0] = sig;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && info.signingInfo != null) {
+                Signature[] signers = info.signingInfo.getApkContentsSigners();
+                if (signers != null && signers.length > 0) {
+                    signers[0] = sig;
+                }
+            }
+        }
+        return info;
+    }
+
+    private static Signature getSpoofedSignature() {
+        Signature cached = spoofedSignature;
+        if (cached == null) {
+            cached = new Signature(Base64.decode(CARMIN_PLAY_SIGNATURE_B64, Base64.DEFAULT));
+            spoofedSignature = cached;
+        }
+        return cached;
     }
 
     /**
