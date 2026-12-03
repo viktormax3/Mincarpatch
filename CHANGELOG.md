@@ -1,3 +1,9 @@
+## [1.1.0](https://github.com/viktormax3/Mincarpatch/compare/v1.0.1...v1.1.0) (2026-12-03)
+
+### ✨ New Features
+
+* save exported documents with human-readable names ([c60b707](https://github.com/viktormax3/Mincarpatch/commit/c60b7074e96bf1901cd941981f9fc6276df62d38))
+
 ## [1.0.1](https://github.com/viktormax3/Mincarpatch/compare/v1.0.0...v1.0.1) (2026-12-03)
 
 ### 🐛 Bug Fixes

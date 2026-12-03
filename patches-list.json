@@ -1,10 +1,10 @@
 {
   "NOTE": "Do NOT manually edit this file. This file is automatically updated when semantic release (release.yml) runs. Manually editing this file can break your releases and break third party tools that use this file.",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "patches": [
     {
       "name": "Redirect document cache to Download/Carmin",
-      "description": "Stores documents in external app files and automatically saves copies of PDF, SVG and images to /sdcard/Download/Carmin without extra permissions.",
+      "description": "Stores documents in external app files and automatically saves readable copies of PDF, SVG and images to /sdcard/Download/Carmin without extra permissions.",
       "default": true,
       "category": null,
       "compatiblePackages": [
