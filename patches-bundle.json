@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-03T19:29:50",
-  "description": "## [1.3.1](https://github.com/viktormax3/Mincarpatch/compare/v1.3.0...v1.3.1) (2026-12-03)\n\n### 🐛 Bug Fixes\n\n* hook window setup at entry to prevent VerifyError ([ca4d37e](https://github.com/viktormax3/Mincarpatch/commit/ca4d37ed2e73baec153e5341a2aa18174e191a87))",
-  "download_url": "https://github.com/viktormax3/Mincarpatch/releases/download/v1.3.1/patches-1.3.1.mpp",
+  "created_at": "2026-12-03T19:41:31",
+  "description": "## [1.3.2](https://github.com/viktormax3/Mincarpatch/compare/v1.3.1...v1.3.2) (2026-12-03)\n\n### 🐛 Bug Fixes\n\n* remove fullscreen ad blocking to prevent app breakage ([c025b96](https://github.com/viktormax3/Mincarpatch/commit/c025b964131a3b3d40a98aa424a18e2fcdb2ebaf))",
+  "download_url": "https://github.com/viktormax3/Mincarpatch/releases/download/v1.3.2/patches-1.3.2.mpp",
   "signature_download_url": "",
-  "version": "1.3.1"
+  "version": "1.3.2"
 }
