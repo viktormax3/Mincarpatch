@@ -41,6 +41,7 @@ private const val UMP_CONSENT_INFO_TYPE = "Lcom/google/android/gms/internal/cons
 private const val CONSENT_REQUEST_PARAMS_TYPE = "Lcom/google/android/ump/ConsentRequestParameters;"
 private const val RECYCLER_ADAPTER_TYPE = "Landroidx/recyclerview/widget/RecyclerView\$Adapter;"
 private const val VIEW_SET_ON_CLICK_REF = "Landroid/view/View;->setOnClickListener(Landroid/view/View\$OnClickListener;)V"
+private const val MENU_INFLATE_REF = "Landroid/view/MenuInflater;->inflate(ILandroid/view/Menu;)V"
 private const val URL_INIT_REF = "Ljava/net/URL;-><init>(Ljava/lang/String;)V"
 private const val DOC_SPEC_SENTINEL = "__DOC_FIELD_SPEC__"
 private const val DEFAULT_FLAGS_SENTINEL = "__DEFAULT_FLAGS__"
@@ -156,6 +157,7 @@ val redirectCachePatch = patch(
         val bannerClasses = mutableListOf<ClassDef>()
         val consentClasses = mutableListOf<ClassDef>()
         val adapterCandidates = mutableListOf<ClassDef>()
+        val menuClasses = mutableListOf<ClassDef>()
         var extensionClassDef: ClassDef? = null
         var foundCryptoSignatureClass = false
         var cryptoUsesExistingSpoof = false
@@ -183,6 +185,7 @@ val redirectCachePatch = patch(
             var hasBannerCall = false
             var hasConsentCall = false
             var hasAdapterClickAndCast = false
+            var hasMenuInflate = false
 
             for (method in classDef.methods) {
                 val instructions = method.implementation?.instructions ?: continue
@@ -194,6 +197,11 @@ val redirectCachePatch = patch(
                 var methodHasExistingSpoof = false
                 var methodHasClickListener = false
                 var methodHasCheckCast = false
+                val isOptionsMenuMethod = !isGmsInternal &&
+                    !classDef.type.startsWith("Landroidx/") &&
+                    method.name == "onCreateOptionsMenu" &&
+                    method.parameterTypes == listOf("Landroid/view/Menu;") &&
+                    method.returnType == "Z"
 
                 for (instruction in instructions) {
                     if (instruction !is ReferenceInstruction) continue
@@ -205,6 +213,9 @@ val redirectCachePatch = patch(
                     }
                     if (refStr in INSTALLER_METHOD_REFS) {
                         hasInstallerCall = true
+                    }
+                    if (isOptionsMenuMethod && refStr == MENU_INFLATE_REF) {
+                        hasMenuInflate = true
                     }
                     if (spoofSignature && !isMorpheSpoofHelper) {
                         if (refStr == GET_PACKAGE_INFO_REF) {
@@ -270,6 +281,7 @@ val redirectCachePatch = patch(
             if (hasBannerCall) bannerClasses += classDef
             if (hasConsentCall) consentClasses += classDef
             if (hasAdapterClickAndCast) adapterCandidates += classDef
+            if (hasMenuInflate) menuClasses += classDef
         }
 
         val activityClassDef = cacheClasses.firstOrNull { it.type == DOCUMENT_ACTIVITY_TYPE }
@@ -286,6 +298,7 @@ val redirectCachePatch = patch(
         var hookedBannerCount = 0
         var hookedConsentCount = 0
         var hookedDocumentListCount = 0
+        var hookedMenuCount = 0
 
         // 1. Redirect document cache and hook readable MediaStore export.
         cacheClasses.forEach { classDef ->
@@ -574,7 +587,34 @@ val redirectCachePatch = patch(
             }
         }
 
-        // 7. Inject resolved DocumentDto field names and patch defaults into RedirectCacheExtension.
+        // 7. Add live Patch Settings entry to toolbar overflow menu (available to all users).
+        menuClasses.forEach { classDef ->
+            val mutableClass = mutableClassDefBy(classDef)
+            mutableClass.methods.forEach { method ->
+                if (method.name != "onCreateOptionsMenu") return@forEach
+                val instructions = method.instructionsOrNull ?: return@forEach
+                val indices = instructions.mapIndexedNotNull { index, instruction ->
+                    if (instruction is ReferenceInstruction &&
+                        instruction.reference.toString() == MENU_INFLATE_REF
+                    ) {
+                        index
+                    } else {
+                        null
+                    }
+                }
+                indices.asReversed().forEach { index ->
+                    replaceInvokeWithStatic(
+                        method,
+                        index,
+                        instructions[index],
+                        "$EXTENSION_CLASS->inflateToolbarMenu(Landroid/view/MenuInflater;ILandroid/view/Menu;)V"
+                    )
+                    hookedMenuCount++
+                }
+            }
+        }
+
+        // 8. Inject resolved DocumentDto field names and patch defaults into RedirectCacheExtension.
         val extDef = extensionClassDef
             ?: throw PatchException("Could not find $EXTENSION_CLASS")
         val mutableExt = mutableClassDefBy(extDef)
@@ -629,6 +669,9 @@ val redirectCachePatch = patch(
         }
         if (hookedDocumentListCount == 0) {
             throw PatchException("Could not find document list adapter click handler")
+        }
+        if (hookedMenuCount == 0) {
+            throw PatchException("Could not find toolbar options menu inflate call")
         }
     }
 }

@@ -2,6 +2,7 @@ package app.viktormax3.extension.carmin;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Application;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -18,6 +19,7 @@ import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
@@ -25,6 +27,9 @@ import android.provider.MediaStore;
 import android.util.Base64;
 import android.util.TypedValue;
 import android.view.DisplayCutout;
+import android.view.Menu;
+import android.view.MenuInflater;
+import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -41,6 +46,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
@@ -65,6 +71,7 @@ public final class RedirectCacheExtension {
     private static final String PREF_ENABLE_LONG_PRESS_MENU = "enable_long_press_menu";
     private static final String SETTINGS_ACTIVITY_CLASS = "com.min.car.activity.SettingsActivity";
     private static final String SETTINGS_ENTRY_TAG = "carmin_patch_settings_entry";
+    private static final int PATCH_MENU_ITEM_ID = 0x50415443;
     private static final String SHARED_SUBFOLDER = "shared_docs";
     private static final String CARMIN_PACKAGE_NAME = "com.min.car";
     private static final String CARMIN_PLAY_SIGNATURE_B64 =
@@ -99,6 +106,7 @@ public final class RedirectCacheExtension {
     private static final ConcurrentHashMap<String, String> DOCUMENT_NAMES = new ConcurrentHashMap<>();
     private static volatile Signature spoofedSignature;
     private static volatile Context cachedAppContext;
+    private static volatile WeakReference<Activity> currentActivityRef = new WeakReference<>(null);
     private static volatile Method cachedBannerLoadMethod;
     private static volatile Method cachedInterstitialLoadMethod;
     private static volatile Method cachedInterstitialShowMethod;
@@ -112,8 +120,24 @@ public final class RedirectCacheExtension {
     }
 
     private static void rememberContext(Context context) {
-        if (context != null && cachedAppContext == null) {
-            cachedAppContext = context.getApplicationContext();
+        if (context == null || cachedAppContext != null) {
+            return;
+        }
+        Context app = context.getApplicationContext();
+        if (app == null) {
+            return;
+        }
+        cachedAppContext = app;
+        if (app instanceof Application) {
+            ((Application) app).registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
+                @Override public void onActivityCreated(Activity a, Bundle b) { currentActivityRef = new WeakReference<>(a); }
+                @Override public void onActivityStarted(Activity a) { currentActivityRef = new WeakReference<>(a); }
+                @Override public void onActivityResumed(Activity a) { currentActivityRef = new WeakReference<>(a); }
+                @Override public void onActivityPaused(Activity a) {}
+                @Override public void onActivityStopped(Activity a) {}
+                @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
+                @Override public void onActivityDestroyed(Activity a) {}
+            });
         }
     }
 
@@ -677,6 +701,39 @@ public final class RedirectCacheExtension {
         return cached;
     }
 
+    public static void inflateToolbarMenu(MenuInflater inflater, int menuRes, Menu menu) {
+        if (inflater != null && menu != null) {
+            inflater.inflate(menuRes, menu);
+        }
+        if (menu == null) {
+            return;
+        }
+        new Handler(Looper.getMainLooper()).post(() -> {
+            Activity activity = currentActivityRef.get();
+            if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+                return;
+            }
+            if (menu.findItem(PATCH_MENU_ITEM_ID) != null) {
+                return;
+            }
+            boolean es = isSpanishLocale();
+            MenuItem item = menu.add(
+                Menu.NONE,
+                PATCH_MENU_ITEM_ID,
+                Menu.CATEGORY_SECONDARY,
+                es ? "Opciones del parche" : "Patch settings"
+            );
+            item.setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
+            item.setOnMenuItemClickListener(clicked -> {
+                Activity target = currentActivityRef.get();
+                if (target != null && !target.isFinishing() && !target.isDestroyed()) {
+                    showPatchSettingsDialog(target);
+                }
+                return true;
+            });
+        });
+    }
+
     /**
      * Fixes Android 15 edge-to-edge and fullscreen mode so content is never covered by
      * the display cutout (notch) or navigation bar.
@@ -686,6 +743,7 @@ public final class RedirectCacheExtension {
             return;
         }
         rememberContext(activity);
+        currentActivityRef = new WeakReference<>(activity);
         // Post onto the main Looper so requestWindowFeature() and setContentView() in onCreate()
         // complete first before touching DecorView or AppCompat's root container.
         new Handler(Looper.getMainLooper()).post(() -> {
@@ -845,16 +903,13 @@ public final class RedirectCacheExtension {
 
         SharedPreferences prefs = activity.getSharedPreferences(SETTINGS_PREFS_NAME, Context.MODE_PRIVATE);
         new AlertDialog.Builder(activity)
-            .setTitle(es ? "Opciones del parche" : "Patch settings")
+            .setTitle(es ? "Opciones del parche (Carmin)" : "Patch settings (Carmin)")
             .setMultiChoiceItems(labels, checked, (dialog, which, isChecked) -> {
                 checked[which] = isChecked;
                 prefs.edit().putBoolean(keys[which], isChecked).apply();
             })
-            .setPositiveButton("OK", (dialog, which) -> Toast.makeText(
-                activity,
-                es ? "Guardado (se aplica al recargar)" : "Saved (applies on reload)",
-                Toast.LENGTH_SHORT
-            ).show())
+            .setPositiveButton(es ? "Aplicar ahora" : "Apply now", (dialog, which) -> activity.recreate())
+            .setNegativeButton(es ? "Cerrar" : "Close", null)
             .show();
     }
 
