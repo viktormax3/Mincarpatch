@@ -1,14 +1,24 @@
 package app.viktormax3.extension.carmin;
 
+import android.app.Activity;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.database.Cursor;
+import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.view.DisplayCutout;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -33,6 +43,115 @@ public final class RedirectCacheExtension {
     private static final ConcurrentHashMap<String, String> DOCUMENT_NAMES = new ConcurrentHashMap<>();
 
     private RedirectCacheExtension() {
+    }
+
+    /**
+     * Fixes Android 15 edge-to-edge and fullscreen mode so content is never covered by
+     * the display cutout (notch) or navigation bar.
+     */
+    public static void fixDisplayAndInsets(Activity activity) {
+        if (activity == null) {
+            return;
+        }
+        final Window window = activity.getWindow();
+        if (window == null) {
+            return;
+        }
+
+        final boolean isFullscreen = activity
+            .getSharedPreferences("Carmin", Context.MODE_PRIVATE)
+            .getBoolean("fullscreen-mode", false);
+
+        final View decorView = window.getDecorView();
+        // Run after setContentView() completes so AppCompat's final root container is attached.
+        decorView.post(() -> {
+            if (activity.isFinishing() || activity.isDestroyed()) {
+                return;
+            }
+            applyWindowInsetsFix(activity, window, decorView, isFullscreen);
+        });
+    }
+
+    private static void applyWindowInsetsFix(
+        Activity activity,
+        Window window,
+        View decorView,
+        boolean isFullscreen
+    ) {
+        View target = (decorView instanceof ViewGroup && ((ViewGroup) decorView).getChildCount() > 0)
+            ? ((ViewGroup) decorView).getChildAt(0)
+            : activity.findViewById(android.R.id.content);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false);
+
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                if (isFullscreen) {
+                    controller.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                    controller.setSystemBarsBehavior(
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    );
+                } else {
+                    controller.show(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                    boolean isNight = (activity.getResources().getConfiguration().uiMode
+                        & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+                    int appearance = isNight
+                        ? 0
+                        : (WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+                    controller.setSystemBarsAppearance(
+                        appearance,
+                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                    );
+                }
+            }
+
+            if (target != null) {
+                target.setOnApplyWindowInsetsListener((v, windowInsets) -> {
+                    Insets insets = windowInsets.getInsets(
+                        WindowInsets.Type.systemBars()
+                            | WindowInsets.Type.displayCutout()
+                            | WindowInsets.Type.ime()
+                    );
+                    v.setPadding(insets.left, insets.top, insets.right, insets.bottom);
+                    return WindowInsets.CONSUMED;
+                });
+                target.requestApplyInsets();
+            }
+        } else if (isFullscreen) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                WindowManager.LayoutParams lp = window.getAttributes();
+                lp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                window.setAttributes(lp);
+            }
+            @SuppressWarnings("deprecation")
+            int flags = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                | View.SYSTEM_UI_FLAG_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+            decorView.setSystemUiVisibility(flags);
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && target != null) {
+                target.setOnApplyWindowInsetsListener((v, windowInsets) -> {
+                    DisplayCutout cutout = windowInsets.getDisplayCutout();
+                    if (cutout != null) {
+                        v.setPadding(
+                            cutout.getSafeInsetLeft(),
+                            cutout.getSafeInsetTop(),
+                            cutout.getSafeInsetRight(),
+                            cutout.getSafeInsetBottom()
+                        );
+                    }
+                    return windowInsets.consumeDisplayCutout();
+                });
+                target.requestApplyInsets();
+            }
+        }
     }
 
     /**
@@ -97,7 +216,6 @@ public final class RedirectCacheExtension {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         String sourceKey = sourceFile.getName();
 
-        // If this exact document ID was already exported and still exists in MediaStore, skip.
         String savedUriString = prefs.getString(sourceKey, null);
         if (savedUriString != null && mediaStoreEntryExists(resolver, Uri.parse(savedUriString))) {
             return;

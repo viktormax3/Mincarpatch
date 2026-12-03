@@ -4,10 +4,12 @@ import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.instructionsOrNull
 import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.booleanOption
 import app.morphe.patcher.patch.classDefForEach
 import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.patch
 import app.morphe.patcher.patch.stringOption
+import app.morphe.patcher.util.addInstructionsAtControlFlowLabel
 import app.morphe.patcher.util.registersUsed
 import app.viktormax3.patches.shared.Constants.COMPATIBILITY_CARMIN
 import com.android.tools.smali.dexlib2.Opcode
@@ -15,6 +17,7 @@ import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
+import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import com.android.tools.smali.dexlib2.iface.reference.StringReference
 
 private const val DOCUMENT_ACTIVITY_TYPE = "Lcom/min/car/activity/DocumentViewActivity;"
@@ -22,6 +25,8 @@ private const val EXTENSION_CLASS = "Lapp/viktormax3/extension/carmin/RedirectCa
 private const val GET_CACHE_DIR_REF = "Landroid/content/Context;->getCacheDir()Ljava/io/File;"
 private const val FILE_OUTPUT_STREAM_INIT = "Ljava/io/FileOutputStream;-><init>(Ljava/io/File;)V"
 private const val CREATE_DOCUMENT_ACTION = "android.intent.action.CREATE_DOCUMENT"
+private const val WINDOW_SET_FLAGS_REF = "Landroid/view/Window;->setFlags(II)V"
+private const val INTERSTITIAL_AD_TYPE = "Lcom/google/android/gms/ads/interstitial/InterstitialAd;"
 
 private val INSTALLER_METHOD_REFS = setOf(
     "Landroid/content/pm/PackageManager;->getInstallerPackageName(Ljava/lang/String;)Ljava/lang/String;",
@@ -30,10 +35,19 @@ private val INSTALLER_METHOD_REFS = setOf(
     "Landroid/content/pm/InstallSourceInfo;->getOriginatingPackageName()Ljava/lang/String;",
 )
 
+private val INTERSTITIAL_LOAD_PARAMS = listOf(
+    "Landroid/content/Context;",
+    "Ljava/lang/String;",
+    "Lcom/google/android/gms/ads/AdRequest;",
+    "Lcom/google/android/gms/ads/interstitial/InterstitialAdLoadCallback;",
+)
+
+private val INTERSTITIAL_SHOW_PARAMS = listOf("Landroid/app/Activity;")
+
 @Suppress("unused")
 val redirectCachePatch = patch(
-    name = "Carmin: Download cache & installer spoof",
-    description = "Saves readable copies of PDF, SVG and images to /sdcard/Download/Carmin without extra permissions, and spoofs the installer source for devices without Play Store.",
+    name = "Carmin: All-in-One Patch",
+    description = "Saves readable documents to /sdcard/Download/Carmin without extra permissions, spoofs installer source, fixes notch/navbar fullscreen overlap, and optionally disables blocking fullscreen ads.",
     default = true,
 ) {
     compatibleWith(COMPATIBILITY_CARMIN)
@@ -54,6 +68,22 @@ val redirectCachePatch = patch(
         required = true,
     )
 
+    val fixDisplayInsetsOption = booleanOption(
+        key = "fixDisplayInsets",
+        default = true,
+        title = "Fix fullscreen & notch/navbar overlap",
+        description = "Applies safe WindowInsets and immersive bars on Android 11-15 so notch and navigation bar never cover the UI.",
+        required = true,
+    )
+
+    val disableFullscreenAdsOption = booleanOption(
+        key = "disableFullscreenAds",
+        default = true,
+        title = "Disable fullscreen ads (temporary)",
+        description = "Skips full-screen interstitial ads that freeze the app, while leaving banner ads untouched.",
+        required = true,
+    )
+
     execute {
         val spoofedInstaller = installerPackageOption.value
             ?.trim()
@@ -62,39 +92,69 @@ val redirectCachePatch = patch(
             ?.replace("\"", "\\\"")
             ?: "com.android.vending"
 
+        val fixDisplayInsets = fixDisplayInsetsOption.value ?: true
+        val disableFullscreenAds = disableFullscreenAdsOption.value ?: true
+
         val cacheClasses = mutableListOf<ClassDef>()
         val installerClasses = mutableListOf<ClassDef>()
+        val windowSetupClasses = mutableListOf<ClassDef>()
+        val interstitialClasses = mutableListOf<ClassDef>()
 
-        // Single read-only scan across all classes so only actually modified classes become mutable.
+        // Single read-only scan across all classes so only modified classes become mutable.
         classDefForEach { classDef ->
             val isDocumentClass = classDef.type == DOCUMENT_ACTIVITY_TYPE || (
                 classDef.superclass == "Landroid/os/AsyncTask;" &&
                     classDef.fields.any { it.type == DOCUMENT_ACTIVITY_TYPE }
                 )
+            val isGmsInternal = classDef.type.startsWith("Lcom/google/android/gms/")
 
             var hasCacheDirCall = false
             var hasInstallerCall = false
+            var hasWindowSetup = false
+            var hasInterstitialCall = false
 
             for (method in classDef.methods) {
                 val instructions = method.implementation?.instructions ?: continue
+                var methodHasFullscreenPref = false
+                var methodHasSetFlags = false
+
                 for (instruction in instructions) {
                     if (instruction !is ReferenceInstruction) continue
-                    val ref = instruction.reference.toString()
-                    if (isDocumentClass && ref == GET_CACHE_DIR_REF) {
+                    val ref = instruction.reference
+                    val refStr = ref.toString()
+
+                    if (isDocumentClass && refStr == GET_CACHE_DIR_REF) {
                         hasCacheDirCall = true
                     }
-                    if (ref in INSTALLER_METHOD_REFS) {
+                    if (refStr in INSTALLER_METHOD_REFS) {
                         hasInstallerCall = true
                     }
+                    if (fixDisplayInsets && !isGmsInternal &&
+                        method.parameterTypes == listOf("Landroidx/appcompat/app/AppCompatActivity;") &&
+                        method.returnType == "V"
+                    ) {
+                        if ((ref as? StringReference)?.string == "fullscreen-mode") {
+                            methodHasFullscreenPref = true
+                        } else if (refStr == WINDOW_SET_FLAGS_REF) {
+                            methodHasSetFlags = true
+                        }
+                    }
+                    if (disableFullscreenAds && !isGmsInternal && ref is MethodReference &&
+                        isInterstitialAdLoadOrShow(ref)
+                    ) {
+                        hasInterstitialCall = true
+                    }
+                }
+
+                if (methodHasFullscreenPref && methodHasSetFlags) {
+                    hasWindowSetup = true
                 }
             }
 
-            if (hasCacheDirCall) {
-                cacheClasses += classDef
-            }
-            if (hasInstallerCall) {
-                installerClasses += classDef
-            }
+            if (hasCacheDirCall) cacheClasses += classDef
+            if (hasInstallerCall) installerClasses += classDef
+            if (hasWindowSetup) windowSetupClasses += classDef
+            if (hasInterstitialCall) interstitialClasses += classDef
         }
 
         val activityClassDef = cacheClasses.firstOrNull { it.type == DOCUMENT_ACTIVITY_TYPE }
@@ -105,6 +165,8 @@ val redirectCachePatch = patch(
         var replacedCacheCount = 0
         var exportHookCount = 0
         var spoofedInstallerCount = 0
+        var windowHookCount = 0
+        var removedInterstitialCount = 0
 
         // 1. Redirect document cache and hook readable MediaStore export.
         cacheClasses.forEach { classDef ->
@@ -222,6 +284,63 @@ val redirectCachePatch = patch(
             }
         }
 
+        // 3. Fix edge-to-edge / fullscreen notch & navbar overlap in all activities.
+        if (fixDisplayInsets) {
+            windowSetupClasses.forEach { classDef ->
+                val mutableClass = mutableClassDefBy(classDef)
+                mutableClass.methods.forEach { method ->
+                    val instructions = method.instructionsOrNull ?: return@forEach
+                    val hasFullscreenPref = instructions.any {
+                        it is ReferenceInstruction && (it.reference as? StringReference)?.string == "fullscreen-mode"
+                    }
+                    val hasSetFlags = instructions.any {
+                        it is ReferenceInstruction && it.reference.toString() == WINDOW_SET_FLAGS_REF
+                    }
+                    if (!hasFullscreenPref || !hasSetFlags) return@forEach
+
+                    val returnIndex = instructions.indexOfLast { it.opcode == Opcode.RETURN_VOID }
+                    if (returnIndex < 0) {
+                        throw PatchException("Could not find return-void in ${mutableClass.type}->${method.name}")
+                    }
+
+                    method.addInstructionsAtControlFlowLabel(
+                        returnIndex,
+                        """
+                            move-object/from16 t0, p0
+                            invoke-static { t0 }, $EXTENSION_CLASS->fixDisplayAndInsets(Landroid/app/Activity;)V
+                        """.trimIndent()
+                    )
+                    windowHookCount++
+                }
+            }
+
+            if (windowHookCount == 0) {
+                throw PatchException("Could not find Carmin fullscreen/window setup helper to fix insets")
+            }
+        }
+
+        // 4. Temporarily disable only fullscreen interstitial ads (load & show).
+        if (disableFullscreenAds) {
+            interstitialClasses.forEach { classDef ->
+                val mutableClass = mutableClassDefBy(classDef)
+                mutableClass.methods.forEach { method ->
+                    val instructions = method.instructionsOrNull ?: return@forEach
+                    val indices = instructions.mapIndexedNotNull { index, instruction ->
+                        val ref = (instruction as? ReferenceInstruction)?.reference as? MethodReference
+                        if (ref != null && isInterstitialAdLoadOrShow(ref)) index else null
+                    }
+                    indices.asReversed().forEach { index ->
+                        method.replaceInstruction(index, "nop")
+                        removedInterstitialCount++
+                    }
+                }
+            }
+
+            if (removedInterstitialCount == 0) {
+                throw PatchException("Could not find any InterstitialAd load/show calls to disable")
+            }
+        }
+
         if (replacedCacheCount == 0) {
             throw PatchException("No getCacheDir() calls were replaced in DocumentViewActivity or its AsyncTasks")
         }
@@ -233,6 +352,11 @@ val redirectCachePatch = patch(
         }
     }
 }
+
+private fun isInterstitialAdLoadOrShow(ref: MethodReference): Boolean =
+    ref.definingClass == INTERSTITIAL_AD_TYPE &&
+        ref.returnType == "V" &&
+        (ref.parameterTypes == INTERSTITIAL_LOAD_PARAMS || ref.parameterTypes == INTERSTITIAL_SHOW_PARAMS)
 
 private data class DocumentDtoFields(
     val dtoType: String,
