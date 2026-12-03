@@ -1,6 +1,6 @@
 {
   "NOTE": "Do NOT manually edit this file. This file is automatically updated when semantic release (release.yml) runs. Manually editing this file can break your releases and break third party tools that use this file.",
-  "version": "1.7.1",
+  "version": "1.8.0",
   "patches": [
     {
       "name": "Carmin: All-in-One Patch",
@@ -98,6 +98,15 @@
           "key": "enableLongPressMenu",
           "title": "Long-press Share / Open menu",
           "description": "Default state for showing a Share / Open with... quick menu when long-pressing items in the document list (also toggleable live in app Settings).",
+          "required": true,
+          "type": "boolean (Kotlin reflection is not available)",
+          "default": true,
+          "values": null
+        },
+        {
+          "key": "unlockProSettings",
+          "title": "Unlock Pro Settings & Grid",
+          "description": "Default state for showing Carmin's Settings menu & grid layout (dark mode, fullscreen, columns, maker/model filters) (also toggleable live in app Settings).",
           "required": true,
           "type": "boolean (Kotlin reflection is not available)",
           "default": true,

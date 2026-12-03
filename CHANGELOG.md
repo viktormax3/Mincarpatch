@@ -1,3 +1,9 @@
+## [1.8.0](https://github.com/viktormax3/Mincarpatch/compare/v1.7.1...v1.8.0) (2026-12-03)
+
+### ✨ New Features
+
+* unlock Pro SettingsActivity and grid layout ([ce98d3b](https://github.com/viktormax3/Mincarpatch/commit/ce98d3b71fb35535ed968f6bef5189d796e5f168))
+
 ## [1.7.1](https://github.com/viktormax3/Mincarpatch/compare/v1.7.0...v1.7.1) (2026-12-03)
 
 ### 🐛 Bug Fixes
