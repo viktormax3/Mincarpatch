@@ -10,17 +10,16 @@ plugins {
     alias(libs.plugins.animalsniffer)
 }
 
-group = "app.template"
+group = "app.viktormax3"
 
 patches {
-    // TODO: Update this section with your project details.
     about {
-        name = "UserXYZ Patches"
-        description = "Patches for apps I like"
-        source = "git@github.com:UserXYZ/morphe-patches.git"
-        author = "Awesome dev"
-        contact = "na"
-        website = "na"
+        name = "Mincarpatch"
+        description = "Parches de Morphe para Carmin"
+        source = "https://github.com/viktormax3/Mincarpatch.git"
+        author = "viktormax3"
+        contact = "https://github.com/viktormax3/Mincarpatch/issues"
+        website = "https://github.com/viktormax3/Mincarpatch"
         license = "GPLv3"
     }
 }
