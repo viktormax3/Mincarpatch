@@ -1,6 +1,6 @@
 # Patches
 
-> Generated from `patches-list.json` — **v1.3.1** (`main`) · **1 patch** across **1 app** · back to [README](README.md)
+> Generated from `patches-list.json` — **v1.3.2** (`main`) · **1 patch** across **1 app** · back to [README](README.md)
 
 ---
 
@@ -10,6 +10,6 @@
 
 | Patch | Details |
 |---|---|
-| **Carmin: All-in-One Patch** | Saves readable documents to /sdcard/Download/Carmin without extra permissions, spoofs installer source, fixes notch/navbar fullscreen overlap, and optionally disables blocking fullscreen ads.<br><sub>Options: Installer package name, Fix fullscreen &amp; notch/navbar overlap, Disable fullscreen ads (temporary)</sub> |
+| **Carmin: All-in-One Patch** | Saves readable documents to /sdcard/Download/Carmin without extra permissions, spoofs installer source, and fixes notch/navbar fullscreen overlap.<br><sub>Options: Installer package name, Fix fullscreen &amp; notch/navbar overlap</sub> |
 
 ---

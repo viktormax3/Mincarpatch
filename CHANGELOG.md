@@ -1,3 +1,9 @@
+## [1.3.2](https://github.com/viktormax3/Mincarpatch/compare/v1.3.1...v1.3.2) (2026-12-03)
+
+### 🐛 Bug Fixes
+
+* remove fullscreen ad blocking to prevent app breakage ([c025b96](https://github.com/viktormax3/Mincarpatch/commit/c025b964131a3b3d40a98aa424a18e2fcdb2ebaf))
+
 ## [1.3.1](https://github.com/viktormax3/Mincarpatch/compare/v1.3.0...v1.3.1) (2026-12-03)
 
 ### 🐛 Bug Fixes
