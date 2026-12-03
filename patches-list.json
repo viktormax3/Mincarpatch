@@ -1,10 +1,10 @@
 {
   "NOTE": "Do NOT manually edit this file. This file is automatically updated when semantic release (release.yml) runs. Manually editing this file can break your releases and break third party tools that use this file.",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "patches": [
     {
       "name": "Carmin: All-in-One Patch",
-      "description": "Saves readable documents to /sdcard/Download/Carmin without extra permissions, spoofs installer source & Play Store signature, fixes notch/navbar fullscreen overlap, and optionally disables fullscreen ads.",
+      "description": "Saves readable documents to /sdcard/Download/Carmin, adds long-press Share/Open menu, spoofs installer & Play Store signature, fixes notch/navbar overlap, and adds hot-configurable ad & consent toggles.",
       "default": true,
       "category": null,
       "compatiblePackages": [
@@ -69,11 +69,38 @@
         },
         {
           "key": "disableFullscreenAds",
-          "title": "Disable fullscreen ads (optional)",
-          "description": "Skips full-screen interstitial ads while leaving banner ads untouched. Disabled by default as some flows check ad completion.",
+          "title": "Disable fullscreen ads",
+          "description": "Default state for skipping full-screen interstitial ads (also toggleable live in app Settings).",
           "required": true,
           "type": "boolean (Kotlin reflection is not available)",
-          "default": false,
+          "default": true,
+          "values": null
+        },
+        {
+          "key": "hideBannerAds",
+          "title": "Hide banner ads",
+          "description": "Default state for hiding banner ads and collapsing their container (also toggleable live in app Settings).",
+          "required": true,
+          "type": "boolean (Kotlin reflection is not available)",
+          "default": true,
+          "values": null
+        },
+        {
+          "key": "skipConsentDialog",
+          "title": "Skip ad consent dialog",
+          "description": "Default state for skipping the Google UMP privacy/consent popup (also toggleable live in app Settings).",
+          "required": true,
+          "type": "boolean (Kotlin reflection is not available)",
+          "default": true,
+          "values": null
+        },
+        {
+          "key": "enableLongPressMenu",
+          "title": "Long-press Share / Open menu",
+          "description": "Default state for showing a Share / Open with... quick menu when long-pressing items in the document list (also toggleable live in app Settings).",
+          "required": true,
+          "type": "boolean (Kotlin reflection is not available)",
+          "default": true,
           "values": null
         }
       ]

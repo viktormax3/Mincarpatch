@@ -1,3 +1,9 @@
+## [1.6.0](https://github.com/viktormax3/Mincarpatch/compare/v1.5.0...v1.6.0) (2026-12-03)
+
+### ✨ New Features
+
+* add long-press file quick menu, ad/consent controls, and live settings ([4fa6907](https://github.com/viktormax3/Mincarpatch/commit/4fa6907888ac3edb4bfd7df53c346854dc99f982))
+
 ## [1.5.0](https://github.com/viktormax3/Mincarpatch/compare/v1.4.0...v1.5.0) (2026-12-03)
 
 ### ✨ New Features
