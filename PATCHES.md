@@ -1,6 +1,6 @@
 # Patches
 
-> Generated from `patches-list.json` — **v1.0.0** (`main`) · **1 patch** across **1 app** · back to [README](README.md)
+> Generated from `patches-list.json` — **v1.0.1** (`main`) · **1 patch** across **1 app** · back to [README](README.md)
 
 ---
 
@@ -10,6 +10,6 @@
 
 | Patch | Details |
 |---|---|
-| **Redirect document cache to Download/Carmin** | Saves and reads downloaded PDF, SVG and image documents in /sdcard/Download/Carmin instead of internal app cache. |
+| **Redirect document cache to Download/Carmin** | Stores documents in external app files and automatically saves copies of PDF, SVG and images to /sdcard/Download/Carmin without extra permissions. |
 
 ---

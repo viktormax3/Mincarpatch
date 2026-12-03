@@ -1,3 +1,9 @@
+## [1.0.1](https://github.com/viktormax3/Mincarpatch/compare/v1.0.0...v1.0.1) (2026-12-03)
+
+### 🐛 Bug Fixes
+
+* save documents to Download/Carmin via MediaStore without permissions ([bc180d4](https://github.com/viktormax3/Mincarpatch/commit/bc180d4fcf28575a34769bc4111edca4364b5dcb))
+
 ## 1.0.0 (2026-12-03)
 
 ### ✨ New Features
