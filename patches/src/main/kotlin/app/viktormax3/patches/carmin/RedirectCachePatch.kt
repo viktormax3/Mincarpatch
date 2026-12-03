@@ -7,10 +7,12 @@ import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.classDefForEach
 import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.patch
+import app.morphe.patcher.patch.stringOption
 import app.morphe.patcher.util.registersUsed
 import app.viktormax3.patches.shared.Constants.COMPATIBILITY_CARMIN
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.ClassDef
+import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.StringReference
@@ -21,48 +23,93 @@ private const val GET_CACHE_DIR_REF = "Landroid/content/Context;->getCacheDir()L
 private const val FILE_OUTPUT_STREAM_INIT = "Ljava/io/FileOutputStream;-><init>(Ljava/io/File;)V"
 private const val CREATE_DOCUMENT_ACTION = "android.intent.action.CREATE_DOCUMENT"
 
+private val INSTALLER_METHOD_REFS = setOf(
+    "Landroid/content/pm/PackageManager;->getInstallerPackageName(Ljava/lang/String;)Ljava/lang/String;",
+    "Landroid/content/pm/InstallSourceInfo;->getInstallingPackageName()Ljava/lang/String;",
+    "Landroid/content/pm/InstallSourceInfo;->getInitiatingPackageName()Ljava/lang/String;",
+    "Landroid/content/pm/InstallSourceInfo;->getOriginatingPackageName()Ljava/lang/String;",
+)
+
 @Suppress("unused")
 val redirectCachePatch = patch(
-    name = "Redirect document cache to Download/Carmin",
-    description = "Stores documents in external app files and automatically saves readable copies of PDF, SVG and images to /sdcard/Download/Carmin without extra permissions.",
+    name = "Carmin: Download cache & installer spoof",
+    description = "Saves readable copies of PDF, SVG and images to /sdcard/Download/Carmin without extra permissions, and spoofs the installer source for devices without Play Store.",
     default = true,
 ) {
     compatibleWith(COMPATIBILITY_CARMIN)
 
     extendWith("extensions/extension.mpe")
 
+    val installerPackageOption = stringOption(
+        key = "installerPackage",
+        default = "com.android.vending",
+        values = mapOf(
+            "Google Play Store" to "com.android.vending",
+            "Huawei AppGallery" to "com.huawei.appmarket",
+            "Samsung Galaxy Store" to "com.sec.android.app.samsungapps",
+            "Xiaomi GetApps" to "com.xiaomi.mipicks",
+        ),
+        title = "Installer package name",
+        description = "Package name returned to the app when querying who installed it.",
+        required = true,
+    )
+
     execute {
-        val candidateClasses = mutableListOf<ClassDef>()
+        val spoofedInstaller = installerPackageOption.value
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.replace("\\", "\\\\")
+            ?.replace("\"", "\\\"")
+            ?: "com.android.vending"
+
+        val cacheClasses = mutableListOf<ClassDef>()
+        val installerClasses = mutableListOf<ClassDef>()
+
+        // Single read-only scan across all classes so only actually modified classes become mutable.
         classDefForEach { classDef ->
             val isDocumentClass = classDef.type == DOCUMENT_ACTIVITY_TYPE || (
                 classDef.superclass == "Landroid/os/AsyncTask;" &&
                     classDef.fields.any { it.type == DOCUMENT_ACTIVITY_TYPE }
                 )
-            if (!isDocumentClass) return@classDefForEach
 
-            val hasCacheDirCall = classDef.methods.any { method ->
-                method.implementation?.instructions?.any { instruction ->
-                    instruction is ReferenceInstruction &&
-                        instruction.reference.toString() == GET_CACHE_DIR_REF
-                } == true
+            var hasCacheDirCall = false
+            var hasInstallerCall = false
+
+            for (method in classDef.methods) {
+                val instructions = method.implementation?.instructions ?: continue
+                for (instruction in instructions) {
+                    if (instruction !is ReferenceInstruction) continue
+                    val ref = instruction.reference.toString()
+                    if (isDocumentClass && ref == GET_CACHE_DIR_REF) {
+                        hasCacheDirCall = true
+                    }
+                    if (ref in INSTALLER_METHOD_REFS) {
+                        hasInstallerCall = true
+                    }
+                }
             }
+
             if (hasCacheDirCall) {
-                candidateClasses += classDef
+                cacheClasses += classDef
+            }
+            if (hasInstallerCall) {
+                installerClasses += classDef
             }
         }
 
-        val activityClassDef = candidateClasses.firstOrNull { it.type == DOCUMENT_ACTIVITY_TYPE }
+        val activityClassDef = cacheClasses.firstOrNull { it.type == DOCUMENT_ACTIVITY_TYPE }
             ?: throw PatchException("Could not find $DOCUMENT_ACTIVITY_TYPE")
 
         val (dtoType, idFieldRef, nameFieldRef) = resolveDocumentDtoFields(activityClassDef)
 
-        var replacedCount = 0
+        var replacedCacheCount = 0
         var exportHookCount = 0
+        var spoofedInstallerCount = 0
 
-        candidateClasses.forEach { classDef ->
+        // 1. Redirect document cache and hook readable MediaStore export.
+        cacheClasses.forEach { classDef ->
             val mutableClass = mutableClassDefBy(classDef)
 
-            // 1. Redirect getCacheDir() calls to app-specific external files dir (zero permissions).
             mutableClass.methods.forEach { method ->
                 val instructions = method.instructionsOrNull ?: return@forEach
                 val indices = instructions.mapIndexedNotNull { index, instruction ->
@@ -82,12 +129,10 @@ val redirectCachePatch = patch(
                         "invoke-static/range { v$contextReg .. v$contextReg }, " +
                             "$EXTENSION_CLASS->getCustomCacheDir(Landroid/content/Context;)Ljava/io/File;"
                     )
-                    replacedCount++
+                    replacedCacheCount++
                 }
             }
 
-            // 2. For document download AsyncTasks (images, PDF, SVG), capture the document title
-            // in doInBackground and export a readable copy to Download/Carmin in onPostExecute.
             val doInBackground = mutableClass.methods.firstOrNull { method ->
                 mutableClass.superclass == "Landroid/os/AsyncTask;" &&
                     method.name == "doInBackground" &&
@@ -140,11 +185,51 @@ val redirectCachePatch = patch(
             }
         }
 
-        if (replacedCount == 0) {
+        // 2. Spoof installer package name results across the app and SDK wrappers.
+        installerClasses.forEach { classDef ->
+            val mutableClass = mutableClassDefBy(classDef)
+
+            mutableClass.methods.forEach { method ->
+                val instructions = method.instructionsOrNull ?: return@forEach
+                val resultIndices = instructions.mapIndexedNotNull { index, instruction ->
+                    if (instruction is ReferenceInstruction &&
+                        instruction.reference.toString() in INSTALLER_METHOD_REFS
+                    ) {
+                        val next = instructions.getOrNull(index + 1)
+                        if (next != null && (
+                            next.opcode == Opcode.MOVE_RESULT_OBJECT ||
+                                next.opcode == Opcode.CONST_STRING ||
+                                next.opcode == Opcode.CONST_STRING_JUMBO
+                            )
+                        ) {
+                            index + 1
+                        } else {
+                            null
+                        }
+                    } else {
+                        null
+                    }
+                }
+
+                resultIndices.asReversed().forEach { resultIndex ->
+                    val reg = (instructions[resultIndex] as OneRegisterInstruction).registerA
+                    method.replaceInstruction(
+                        resultIndex,
+                        "const-string v$reg, \"$spoofedInstaller\""
+                    )
+                    spoofedInstallerCount++
+                }
+            }
+        }
+
+        if (replacedCacheCount == 0) {
             throw PatchException("No getCacheDir() calls were replaced in DocumentViewActivity or its AsyncTasks")
         }
         if (exportHookCount == 0) {
             throw PatchException("No downloader AsyncTask hooks were installed")
+        }
+        if (spoofedInstallerCount == 0) {
+            throw PatchException("No installer source calls were found to spoof")
         }
     }
 }
