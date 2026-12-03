@@ -328,7 +328,7 @@ public final class RedirectCacheExtension {
                 return false;
             }
             final Method callback = targetMethod;
-            mainHandler.post(() -> {
+            new Handler(Looper.getMainLooper()).post(() -> {
                 try {
                     callback.invoke(failureListener, formError);
                 } catch (Throwable ignored) {
