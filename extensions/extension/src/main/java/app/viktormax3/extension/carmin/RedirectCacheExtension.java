@@ -278,7 +278,8 @@ public final class RedirectCacheExtension {
         if (consentInfo == null || activity == null) {
             return;
         }
-        if (getFeatureFlag(activity, PREF_SKIP_CONSENT_DIALOG, 2)) {
+        if (getFeatureFlag(activity, PREF_SKIP_CONSENT_DIALOG, 2)
+            && invokeConsentFailureCallback(failureListener)) {
             return;
         }
         try {
@@ -300,6 +301,42 @@ public final class RedirectCacheExtension {
                 method.invoke(consentInfo, activity, params, successListener, failureListener);
             }
         } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean invokeConsentFailureCallback(Object failureListener) {
+        if (failureListener == null) {
+            return false;
+        }
+        try {
+            Class<?> formErrorClass = Class.forName("com.google.android.ump.FormError");
+            Object formError = formErrorClass
+                .getConstructor(int.class, String.class)
+                .newInstance(0, "Consent skipped");
+            Method targetMethod = null;
+            for (Method candidate : failureListener.getClass().getMethods()) {
+                Class<?>[] paramTypes = candidate.getParameterTypes();
+                if (candidate.getReturnType() == void.class
+                    && paramTypes.length == 1
+                    && paramTypes[0] == formErrorClass) {
+                    candidate.setAccessible(true);
+                    targetMethod = candidate;
+                    break;
+                }
+            }
+            if (targetMethod == null) {
+                return false;
+            }
+            final Method callback = targetMethod;
+            mainHandler.post(() -> {
+                try {
+                    callback.invoke(failureListener, formError);
+                } catch (Throwable ignored) {
+                }
+            });
+            return true;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
@@ -492,7 +529,7 @@ public final class RedirectCacheExtension {
 
                 exportFile(appContext, cachedFile);
                 File shareFile = prepareShareableFile(appContext, cachedFile, docId, docName, docExt);
-                Uri uri = resolveShareUri(appContext, shareFile);
+                Uri uri = resolveShareUri(appContext, shareFile, cachedFile);
                 String mime = resolveMimeType(shareFile.getName());
 
                 if (uri == null) {
@@ -599,19 +636,61 @@ public final class RedirectCacheExtension {
         return shareFile;
     }
 
-    private static Uri resolveShareUri(Context context, File file) {
-        try {
-            Method getUri = cachedFileProviderGetUriMethod;
-            if (getUri == null) {
-                Class<?> fpClass = Class.forName("androidx.core.content.FileProvider");
-                getUri = fpClass.getMethod("getUriForFile", Context.class, String.class, File.class);
-                cachedFileProviderGetUriMethod = getUri;
+    private static Uri resolveShareUri(Context context, File file, File cachedFile) {
+        String authority = resolveFileProviderAuthority(context);
+        if (file != null) {
+            try {
+                Method getUri = cachedFileProviderGetUriMethod;
+                if (getUri == null) {
+                    Class<?> fpClass = Class.forName("androidx.core.content.FileProvider");
+                    getUri = fpClass.getMethod("getUriForFile", Context.class, String.class, File.class);
+                    cachedFileProviderGetUriMethod = getUri;
+                }
+                return (Uri) getUri.invoke(null, context, authority, file);
+            } catch (Throwable ignored) {
+                // R8 strips FileProvider.getUriForFile when unused by the app; fall back to the
+                // GenericFileProvider (<external-path name="external_files" path="." />) route.
             }
-            String authority = resolveFileProviderAuthority(context);
-            return (Uri) getUri.invoke(null, context, authority, file);
-        } catch (Throwable ignored) {
-            return null;
+
+            try {
+                File externalRoot = Environment.getExternalStorageDirectory();
+                if (externalRoot != null) {
+                    String rootPath = externalRoot.getCanonicalPath();
+                    String filePath = file.getCanonicalPath();
+                    String prefix = rootPath.endsWith(File.separator) ? rootPath : rootPath + File.separator;
+                    if (filePath.startsWith(prefix)) {
+                        String relativePath = filePath.substring(prefix.length()).replace(File.separatorChar, '/');
+                        Uri candidateUri = new Uri.Builder()
+                            .scheme("content")
+                            .authority(authority)
+                            .encodedPath("/external_files/" + Uri.encode(relativePath, "/"))
+                            .build();
+                        try {
+                            context.getContentResolver().getType(candidateUri);
+                            return candidateUri;
+                        } catch (IllegalArgumentException ignored) {
+                            // Provider paths did not accept this route; fall through to MediaStore.
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
         }
+
+        if (cachedFile != null) {
+            try {
+                SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                String savedUri = prefs.getString(cachedFile.getName(), null);
+                if (savedUri != null) {
+                    Uri mediaUri = Uri.parse(savedUri);
+                    if (mediaStoreEntryExists(context.getContentResolver(), mediaUri)) {
+                        return mediaUri;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
     }
 
     private static String resolveFileProviderAuthority(Context context) {
