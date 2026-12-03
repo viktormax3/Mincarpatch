@@ -69,6 +69,7 @@ public final class RedirectCacheExtension {
     private static final String PREF_DISABLE_FULLSCREEN_ADS = "disable_fullscreen_ads";
     private static final String PREF_SKIP_CONSENT_DIALOG = "skip_consent_dialog";
     private static final String PREF_ENABLE_LONG_PRESS_MENU = "enable_long_press_menu";
+    private static final String PREF_UNLOCK_PRO_SETTINGS = "unlock_pro_settings";
     private static final String SETTINGS_ACTIVITY_CLASS = "com.min.car.activity.SettingsActivity";
     private static final String SETTINGS_ENTRY_TAG = "carmin_patch_settings_entry";
     private static final int PATCH_MENU_ITEM_ID = 0x50415443;
@@ -780,6 +781,10 @@ public final class RedirectCacheExtension {
         return cached;
     }
 
+    public static boolean shouldUnlockProSettings(Context context) {
+        return getFeatureFlag(context, PREF_UNLOCK_PRO_SETTINGS, 4);
+    }
+
     public static void inflateToolbarMenu(MenuInflater inflater, int menuRes, Menu menu) {
         if (inflater != null && menu != null) {
             inflater.inflate(menuRes, menu);
@@ -791,6 +796,9 @@ public final class RedirectCacheExtension {
             Activity activity = currentActivityRef.get();
             if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
                 return;
+            }
+            if (shouldUnlockProSettings(activity)) {
+                unlockAppSettingsMenuItem(activity, menu);
             }
             if (menu.findItem(PATCH_MENU_ITEM_ID) != null) {
                 return;
@@ -811,6 +819,37 @@ public final class RedirectCacheExtension {
                 return true;
             });
         });
+    }
+
+    private static void unlockAppSettingsMenuItem(Activity activity, Menu menu) {
+        try {
+            for (int i = 0; i < menu.size(); i++) {
+                MenuItem item = menu.getItem(i);
+                if (item == null || item.getItemId() == PATCH_MENU_ITEM_ID) {
+                    continue;
+                }
+                boolean isSettingsItem = false;
+                int itemId = item.getItemId();
+                if (itemId != 0 && itemId != Menu.NONE) {
+                    try {
+                        String entryName = activity.getResources().getResourceEntryName(itemId);
+                        if ("action_settings".equals(entryName)) {
+                            isSettingsItem = true;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (!isSettingsItem && item.getTitle() != null
+                    && "Settings".equalsIgnoreCase(item.getTitle().toString().trim())) {
+                    isSettingsItem = true;
+                }
+                if (isSettingsItem) {
+                    item.setVisible(true);
+                    break;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     /**
@@ -891,8 +930,8 @@ public final class RedirectCacheExtension {
 
             TextView subtitleView = new TextView(activity);
             subtitleView.setText(es
-                ? "Anuncios, consentimiento y menú al mantener pulsado"
-                : "Ads, consent dialog, and document long-press menu");
+                ? "Anuncios, consentimiento, menú rápido y ajustes Pro"
+                : "Ads, consent, quick menu, and Pro settings");
             subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
             subtitleView.setTextColor(Color.argb(
                 170, Color.red(textColor), Color.green(textColor), Color.blue(textColor)
@@ -960,6 +999,7 @@ public final class RedirectCacheExtension {
             PREF_DISABLE_FULLSCREEN_ADS,
             PREF_SKIP_CONSENT_DIALOG,
             PREF_ENABLE_LONG_PRESS_MENU,
+            PREF_UNLOCK_PRO_SETTINGS,
         };
         CharSequence[] labels = es
             ? new CharSequence[] {
@@ -967,12 +1007,14 @@ public final class RedirectCacheExtension {
                 "Ocultar anuncios pantalla completa",
                 "Omitir diálogo de consentimiento",
                 "Menú rápido al mantener pulsado un archivo",
+                "Desbloquear ajustes Pro y cuadrícula",
             }
             : new CharSequence[] {
                 "Hide banner ads",
                 "Disable fullscreen ads",
                 "Skip consent dialog",
                 "Quick share/open menu on file long-press",
+                "Unlock Pro Settings & grid layout",
             };
 
         boolean[] checked = new boolean[keys.length];

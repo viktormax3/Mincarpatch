@@ -42,6 +42,8 @@ private const val CONSENT_REQUEST_PARAMS_TYPE = "Lcom/google/android/ump/Consent
 private const val RECYCLER_ADAPTER_TYPE = "Landroidx/recyclerview/widget/RecyclerView\$Adapter;"
 private const val VIEW_SET_ON_CLICK_REF = "Landroid/view/View;->setOnClickListener(Landroid/view/View\$OnClickListener;)V"
 private const val MENU_INFLATE_REF = "Landroid/view/MenuInflater;->inflate(ILandroid/view/Menu;)V"
+private const val FRAGMENT_STATE_PAGER_ADAPTER_TYPE = "Landroidx/fragment/app/FragmentStatePagerAdapter;"
+private const val MODEL_GRID_PREF = "model-enable-grid-layout"
 private const val URL_INIT_REF = "Ljava/net/URL;-><init>(Ljava/lang/String;)V"
 private const val DOC_SPEC_SENTINEL = "__DOC_FIELD_SPEC__"
 private const val DEFAULT_FLAGS_SENTINEL = "__DEFAULT_FLAGS__"
@@ -134,6 +136,14 @@ val redirectCachePatch = patch(
         required = true,
     )
 
+    val unlockProSettingsOption = booleanOption(
+        key = "unlockProSettings",
+        default = true,
+        title = "Unlock Pro Settings & Grid",
+        description = "Default state for showing Carmin's Settings menu & grid layout (dark mode, fullscreen, columns, maker/model filters) (also toggleable live in app Settings).",
+        required = true,
+    )
+
     execute {
         val spoofedInstaller = installerPackageOption.value
             ?.trim()
@@ -148,6 +158,7 @@ val redirectCachePatch = patch(
         val hideBannerAds = hideBannerAdsOption.value ?: true
         val skipConsentDialog = skipConsentDialogOption.value ?: true
         val enableLongPressMenu = enableLongPressMenuOption.value ?: true
+        val unlockProSettings = unlockProSettingsOption.value ?: true
 
         val cacheClasses = mutableListOf<ClassDef>()
         val installerClasses = mutableListOf<ClassDef>()
@@ -158,6 +169,7 @@ val redirectCachePatch = patch(
         val consentClasses = mutableListOf<ClassDef>()
         val adapterCandidates = mutableListOf<ClassDef>()
         val menuClasses = mutableListOf<ClassDef>()
+        val pagerAdapterClasses = mutableListOf<ClassDef>()
         var extensionClassDef: ClassDef? = null
         var foundCryptoSignatureClass = false
         var cryptoUsesExistingSpoof = false
@@ -176,6 +188,7 @@ val redirectCachePatch = patch(
             val isGmsInternal = classDef.type.startsWith("Lcom/google/android/gms/")
             val isMorpheSpoofHelper = classDef.type.startsWith("Lapp/morphe/extension/signature/")
             val isRecyclerAdapter = classDef.superclass == RECYCLER_ADAPTER_TYPE
+            val isPagerAdapter = classDef.superclass == FRAGMENT_STATE_PAGER_ADAPTER_TYPE
 
             var hasCacheDirCall = false
             var hasInstallerCall = false
@@ -186,6 +199,7 @@ val redirectCachePatch = patch(
             var hasConsentCall = false
             var hasAdapterClickAndCast = false
             var hasMenuInflate = false
+            var hasPagerGridGate = false
 
             for (method in classDef.methods) {
                 val instructions = method.implementation?.instructions ?: continue
@@ -197,11 +211,16 @@ val redirectCachePatch = patch(
                 var methodHasExistingSpoof = false
                 var methodHasClickListener = false
                 var methodHasCheckCast = false
+                var methodHasModelGridPref = false
+                var methodHasContextProCheck = false
                 val isOptionsMenuMethod = !isGmsInternal &&
                     !classDef.type.startsWith("Landroidx/") &&
                     method.name == "onCreateOptionsMenu" &&
                     method.parameterTypes == listOf("Landroid/view/Menu;") &&
                     method.returnType == "Z"
+                val isFragmentGetter = isPagerAdapter &&
+                    method.parameterTypes == listOf("I") &&
+                    method.returnType == "Landroidx/fragment/app/Fragment;"
 
                 for (instruction in instructions) {
                     if (instruction !is ReferenceInstruction) continue
@@ -216,6 +235,16 @@ val redirectCachePatch = patch(
                     }
                     if (isOptionsMenuMethod && refStr == MENU_INFLATE_REF) {
                         hasMenuInflate = true
+                    }
+                    if (isFragmentGetter) {
+                        if ((ref as? StringReference)?.string == MODEL_GRID_PREF) {
+                            methodHasModelGridPref = true
+                        } else if (ref is MethodReference &&
+                            ref.parameterTypes == listOf("Landroid/content/Context;") &&
+                            ref.returnType == "Z"
+                        ) {
+                            methodHasContextProCheck = true
+                        }
                     }
                     if (spoofSignature && !isMorpheSpoofHelper) {
                         if (refStr == GET_PACKAGE_INFO_REF) {
@@ -271,6 +300,9 @@ val redirectCachePatch = patch(
                 if (methodHasClickListener && methodHasCheckCast) {
                     hasAdapterClickAndCast = true
                 }
+                if (methodHasModelGridPref && methodHasContextProCheck) {
+                    hasPagerGridGate = true
+                }
             }
 
             if (hasCacheDirCall) cacheClasses += classDef
@@ -282,6 +314,7 @@ val redirectCachePatch = patch(
             if (hasConsentCall) consentClasses += classDef
             if (hasAdapterClickAndCast) adapterCandidates += classDef
             if (hasMenuInflate) menuClasses += classDef
+            if (hasPagerGridGate) pagerAdapterClasses += classDef
         }
 
         val activityClassDef = cacheClasses.firstOrNull { it.type == DOCUMENT_ACTIVITY_TYPE }
@@ -299,6 +332,7 @@ val redirectCachePatch = patch(
         var hookedConsentCount = 0
         var hookedDocumentListCount = 0
         var hookedMenuCount = 0
+        var hookedPagerGridCount = 0
 
         // 1. Redirect document cache and hook readable MediaStore export.
         cacheClasses.forEach { classDef ->
@@ -614,7 +648,47 @@ val redirectCachePatch = patch(
             }
         }
 
-        // 8. Inject resolved DocumentDto field names and patch defaults into RedirectCacheExtension.
+        // 8. Route WiringActivity pager grid checks through hot-configurable Pro Settings toggle.
+        pagerAdapterClasses.forEach { classDef ->
+            val mutableClass = mutableClassDefBy(classDef)
+            mutableClass.methods.forEach { method ->
+                if (method.parameterTypes != listOf("I") ||
+                    method.returnType != "Landroidx/fragment/app/Fragment;"
+                ) {
+                    return@forEach
+                }
+                val instructions = method.instructionsOrNull ?: return@forEach
+                val hasModelGridPref = instructions.any {
+                    it is ReferenceInstruction && (it.reference as? StringReference)?.string == MODEL_GRID_PREF
+                }
+                if (!hasModelGridPref) return@forEach
+
+                val indices = instructions.mapIndexedNotNull { index, instruction ->
+                    val ref = (instruction as? ReferenceInstruction)?.reference as? MethodReference
+                    if (ref != null &&
+                        ref.definingClass != EXTENSION_CLASS &&
+                        ref.parameterTypes == listOf("Landroid/content/Context;") &&
+                        ref.returnType == "Z" &&
+                        (instruction.opcode == Opcode.INVOKE_STATIC || instruction.opcode == Opcode.INVOKE_STATIC_RANGE)
+                    ) {
+                        index
+                    } else {
+                        null
+                    }
+                }
+                indices.asReversed().forEach { index ->
+                    replaceInvokeWithStatic(
+                        method,
+                        index,
+                        instructions[index],
+                        "$EXTENSION_CLASS->shouldUnlockProSettings(Landroid/content/Context;)Z"
+                    )
+                    hookedPagerGridCount++
+                }
+            }
+        }
+
+        // 9. Inject resolved DocumentDto field names and patch defaults into RedirectCacheExtension.
         val extDef = extensionClassDef
             ?: throw PatchException("Could not find $EXTENSION_CLASS")
         val mutableExt = mutableClassDefBy(extDef)
@@ -624,6 +698,7 @@ val redirectCachePatch = patch(
             disableFullscreenAds,
             skipConsentDialog,
             enableLongPressMenu,
+            unlockProSettings,
         ).joinToString("|") { if (it) "1" else "0" }
 
         var replacedSpecCount = 0
@@ -672,6 +747,9 @@ val redirectCachePatch = patch(
         }
         if (hookedMenuCount == 0) {
             throw PatchException("Could not find toolbar options menu inflate call")
+        }
+        if (hookedPagerGridCount == 0) {
+            throw PatchException("Could not find pager adapter Pro grid check")
         }
     }
 }
