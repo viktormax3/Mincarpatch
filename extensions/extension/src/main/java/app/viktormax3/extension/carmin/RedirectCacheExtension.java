@@ -1,84 +1,157 @@
 package app.viktormax3.extension.carmin;
 
-import android.Manifest;
-import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
-import android.content.Intent;
-import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
-import android.provider.Settings;
-import android.widget.Toast;
+import android.provider.MediaStore;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 @SuppressWarnings("unused")
 public final class RedirectCacheExtension {
 
     private static final String TARGET_SUBFOLDER = "Carmin";
-    private static final int REQUEST_LEGACY_STORAGE = 4301;
-    private static boolean permissionPromptShown = false;
+    private static final ExecutorService EXPORT_EXECUTOR = Executors.newSingleThreadExecutor();
 
     private RedirectCacheExtension() {
     }
 
     /**
-     * Returns /sdcard/Download/Carmin when writable, falling back to internal cache
-     * if storage permission has not been granted yet so the app never crashes.
+     * Uses app-specific external files dir (no permissions required on Android 5-15),
+     * keeping downloaded documents separate from internal cache auto-cleanup.
      */
     public static File getCustomCacheDir(Context context) {
-        @SuppressWarnings("deprecation")
-        File downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-        File targetDir = new File(downloadsDir, TARGET_SUBFOLDER);
-        if ((targetDir.exists() || targetDir.mkdirs()) && targetDir.canWrite()) {
-            return targetDir;
+        File extDir = context.getExternalFilesDir(null);
+        if (extDir != null && (extDir.exists() || extDir.mkdirs())) {
+            return extDir;
         }
         return context.getCacheDir();
     }
 
     /**
-     * Prompts once per process for storage permission when opening DocumentViewActivity.
+     * Copies a downloaded/cached document to /sdcard/Download/Carmin using MediaStore.Downloads
+     * on Android 10+ (requires zero storage permissions).
      */
-    public static void ensureStoragePermission(Activity activity) {
-        if (activity == null || permissionPromptShown) {
+    public static void exportToDownloadsAsync(Context context, Object result) {
+        if (context == null || !(result instanceof File)) {
+            return;
+        }
+        final File sourceFile = (File) result;
+        if (!sourceFile.exists() || !sourceFile.isFile() || sourceFile.length() <= 0L) {
+            return;
+        }
+        final Context appContext = context.getApplicationContext();
+        EXPORT_EXECUTOR.execute(() -> exportFile(appContext, sourceFile));
+    }
+
+    private static void exportFile(Context context, File sourceFile) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                exportWithMediaStore(context, sourceFile);
+            } else {
+                exportLegacy(sourceFile);
+            }
+        } catch (Throwable ignored) {
+            // Never crash document viewing if export fails.
+        }
+    }
+
+    private static void exportWithMediaStore(Context context, File sourceFile) throws Exception {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             return;
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (!Environment.isExternalStorageManager()) {
-                permissionPromptShown = true;
-                Toast.makeText(
-                    activity,
-                    "Activa 'Acceso a todos los archivos' para guardar en Download/Carmin",
-                    Toast.LENGTH_LONG
-                ).show();
-                try {
-                    Intent intent = new Intent(
-                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                        Uri.parse("package:" + activity.getPackageName())
-                    );
-                    activity.startActivity(intent);
-                } catch (Exception ignored) {
-                    try {
-                        activity.startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
-                    } catch (Exception ignored2) {
-                    }
-                }
-            }
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            if (activity.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                permissionPromptShown = true;
-                activity.requestPermissions(
-                    new String[] {
-                        Manifest.permission.READ_EXTERNAL_STORAGE,
-                        Manifest.permission.WRITE_EXTERNAL_STORAGE
-                    },
-                    REQUEST_LEGACY_STORAGE
-                );
+        ContentResolver resolver = context.getContentResolver();
+        String fileName = sourceFile.getName();
+        String relativePath = Environment.DIRECTORY_DOWNLOADS + File.separator + TARGET_SUBFOLDER;
+        Uri collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+
+        String[] projection = new String[] { MediaStore.MediaColumns._ID };
+        String selection = MediaStore.MediaColumns.DISPLAY_NAME + "=? AND "
+            + MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?";
+        String[] selectionArgs = new String[] { fileName, relativePath + "%" };
+
+        try (Cursor cursor = resolver.query(collection, projection, selection, selectionArgs, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                return;
             }
         }
+
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+        values.put(MediaStore.MediaColumns.MIME_TYPE, resolveMimeType(fileName));
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath);
+        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+        Uri itemUri = resolver.insert(collection, values);
+        if (itemUri == null) {
+            return;
+        }
+
+        boolean copied = false;
+        try (
+            InputStream in = new FileInputStream(sourceFile);
+            OutputStream out = resolver.openOutputStream(itemUri)
+        ) {
+            if (out != null) {
+                copyStream(in, out);
+                copied = true;
+            }
+        } finally {
+            if (copied) {
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                resolver.update(itemUri, done, null, null);
+            } else {
+                resolver.delete(itemUri, null, null);
+            }
+        }
+    }
+
+    private static void exportLegacy(File sourceFile) throws Exception {
+        @SuppressWarnings("deprecation")
+        File downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+        File targetDir = new File(downloadsDir, TARGET_SUBFOLDER);
+        if ((targetDir.exists() || targetDir.mkdirs()) && targetDir.canWrite()) {
+            File dest = new File(targetDir, sourceFile.getName());
+            if (dest.exists() && dest.length() == sourceFile.length()) {
+                return;
+            }
+            try (
+                InputStream in = new FileInputStream(sourceFile);
+                OutputStream out = new FileOutputStream(dest)
+            ) {
+                copyStream(in, out);
+            }
+        }
+    }
+
+    private static void copyStream(InputStream in, OutputStream out) throws Exception {
+        byte[] buffer = new byte[16 * 1024];
+        int read;
+        while ((read = in.read(buffer)) != -1) {
+            out.write(buffer, 0, read);
+        }
+        out.flush();
+    }
+
+    private static String resolveMimeType(String fileName) {
+        String lower = fileName.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".pdf")) return "application/pdf";
+        if (lower.endsWith(".svg")) return "image/svg+xml";
+        if (lower.endsWith(".png")) return "image/png";
+        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+        return "application/octet-stream";
     }
 }

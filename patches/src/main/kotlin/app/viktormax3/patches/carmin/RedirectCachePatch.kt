@@ -7,7 +7,6 @@ import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.classDefForEach
 import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.patch
-import app.morphe.patcher.patch.resourceXml
 import app.morphe.patcher.util.registersUsed
 import app.viktormax3.patches.shared.Constants.COMPATIBILITY_CARMIN
 import com.android.tools.smali.dexlib2.iface.ClassDef
@@ -16,11 +15,12 @@ import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 private const val DOCUMENT_ACTIVITY_TYPE = "Lcom/min/car/activity/DocumentViewActivity;"
 private const val EXTENSION_CLASS = "Lapp/viktormax3/extension/carmin/RedirectCacheExtension;"
 private const val GET_CACHE_DIR_REF = "Landroid/content/Context;->getCacheDir()Ljava/io/File;"
+private const val FILE_OUTPUT_STREAM_INIT = "Ljava/io/FileOutputStream;-><init>(Ljava/io/File;)V"
 
 @Suppress("unused")
 val redirectCachePatch = patch(
     name = "Redirect document cache to Download/Carmin",
-    description = "Saves and reads downloaded PDF, SVG and image documents in /sdcard/Download/Carmin instead of internal app cache.",
+    description = "Stores documents in external app files and automatically saves copies of PDF, SVG and images to /sdcard/Download/Carmin without extra permissions.",
     default = true,
 ) {
     compatibleWith(COMPATIBILITY_CARMIN)
@@ -28,40 +28,6 @@ val redirectCachePatch = patch(
     extendWith("extensions/extension.mpe")
 
     execute {
-        // 1. Add storage permissions to AndroidManifest.xml so Download/Carmin is writable on Android 6-15+.
-        resourceXml("AndroidManifest.xml").use { manifest ->
-            val existingPermissions = manifest.root
-                .children("uses-permission")
-                .mapNotNull { it.attribute("android:name") }
-                .toSet()
-
-            if ("android.permission.MANAGE_EXTERNAL_STORAGE" !in existingPermissions) {
-                manifest.root.insertChild(0, "uses-permission") {
-                    setAttribute("android:name", "android.permission.MANAGE_EXTERNAL_STORAGE")
-                }
-            }
-            if ("android.permission.WRITE_EXTERNAL_STORAGE" !in existingPermissions) {
-                manifest.root.insertChild(0, "uses-permission") {
-                    setAttribute("android:name", "android.permission.WRITE_EXTERNAL_STORAGE")
-                    setAttribute("android:maxSdkVersion", "32")
-                }
-            }
-            if ("android.permission.READ_EXTERNAL_STORAGE" !in existingPermissions) {
-                manifest.root.insertChild(0, "uses-permission") {
-                    setAttribute("android:name", "android.permission.READ_EXTERNAL_STORAGE")
-                    setAttribute("android:maxSdkVersion", "32")
-                }
-            }
-
-            manifest.root.children("application").firstOrNull()?.let { application ->
-                if (!application.hasAttribute("android:requestLegacyExternalStorage")) {
-                    application.setAttribute("android:requestLegacyExternalStorage", "true")
-                }
-            }
-        }
-
-        // 2. Find DocumentViewActivity and its AsyncTask helpers (images, PDF, SVG, printing)
-        // without turning unrelated classes mutable.
         val candidateClasses = mutableListOf<ClassDef>()
         classDefForEach { classDef ->
             val isDocumentClass = classDef.type == DOCUMENT_ACTIVITY_TYPE || (
@@ -76,33 +42,22 @@ val redirectCachePatch = patch(
                         instruction.reference.toString() == GET_CACHE_DIR_REF
                 } == true
             }
-            if (hasCacheDirCall || classDef.type == DOCUMENT_ACTIVITY_TYPE) {
+            if (hasCacheDirCall) {
                 candidateClasses += classDef
             }
         }
 
-        if (candidateClasses.none { it.type == DOCUMENT_ACTIVITY_TYPE }) {
-            throw PatchException("Could not find $DOCUMENT_ACTIVITY_TYPE")
+        if (candidateClasses.isEmpty()) {
+            throw PatchException("Could not find $DOCUMENT_ACTIVITY_TYPE or its cache tasks")
         }
 
-        // 3. Hook DocumentViewActivity.onCreate to prompt for storage permission if needed,
-        // and replace getCacheDir() calls in the document classes.
         var replacedCount = 0
+        var exportHookCount = 0
+
         candidateClasses.forEach { classDef ->
             val mutableClass = mutableClassDefBy(classDef)
 
-            if (mutableClass.type == DOCUMENT_ACTIVITY_TYPE) {
-                val onCreate = mutableClass.methods.firstOrNull { method ->
-                    method.name == "onCreate" &&
-                        method.parameterTypes == listOf("Landroid/os/Bundle;")
-                } ?: throw PatchException("Could not find DocumentViewActivity.onCreate(Bundle)")
-
-                onCreate.addInstructions(
-                    0,
-                    "invoke-static/range { p0 .. p0 }, $EXTENSION_CLASS->ensureStoragePermission(Landroid/app/Activity;)V"
-                )
-            }
-
+            // 1. Redirect getCacheDir() calls to app-specific external files dir (zero permissions).
             mutableClass.methods.forEach { method ->
                 val instructions = method.instructionsOrNull ?: return@forEach
                 val indices = instructions.mapIndexedNotNull { index, instruction ->
@@ -125,10 +80,44 @@ val redirectCachePatch = patch(
                     replacedCount++
                 }
             }
+
+            // 2. For document download AsyncTasks (images, PDF, SVG), export a copy to Download/Carmin via MediaStore.
+            val isDownloaderTask = mutableClass.superclass == "Landroid/os/AsyncTask;" &&
+                mutableClass.methods.any { method ->
+                    method.name == "doInBackground" &&
+                        method.instructionsOrNull?.any { instruction ->
+                            instruction is ReferenceInstruction &&
+                                instruction.reference.toString() == FILE_OUTPUT_STREAM_INIT
+                        } == true
+                }
+
+            if (isDownloaderTask) {
+                val activityField = mutableClass.fields.first { it.type == DOCUMENT_ACTIVITY_TYPE }
+                val activityFieldRef = "${activityField.definingClass}->${activityField.name}:${activityField.type}"
+
+                val onPostExecute = mutableClass.methods.firstOrNull { method ->
+                    method.name == "onPostExecute" &&
+                        method.parameterTypes == listOf("Ljava/lang/Object;")
+                } ?: throw PatchException("Could not find onPostExecute(Object) on ${mutableClass.type}")
+
+                onPostExecute.addInstructions(
+                    0,
+                    """
+                        move-object/from16 t0, p0
+                        iget-object t0, t0, $activityFieldRef
+                        move-object/from16 t1, p1
+                        invoke-static { t0, t1 }, $EXTENSION_CLASS->exportToDownloadsAsync(Landroid/content/Context;Ljava/lang/Object;)V
+                    """.trimIndent()
+                )
+                exportHookCount++
+            }
         }
 
         if (replacedCount == 0) {
             throw PatchException("No getCacheDir() calls were replaced in DocumentViewActivity or its AsyncTasks")
+        }
+        if (exportHookCount == 0) {
+            throw PatchException("No downloader AsyncTask onPostExecute hooks were installed")
         }
     }
 }
